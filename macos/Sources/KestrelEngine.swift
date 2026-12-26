@@ -47,38 +47,87 @@ struct StatusToast: Equatable, Identifiable {
 }
 
 enum OriginRegion: String, CaseIterable, Identifiable {
-    case crimea  = "crimea"
-    case moscow  = "moscow"
-    case spb     = "spb"
-    case uk      = "uk"
-    case germany = "germany"
+    case crimea      = "crimea"
+    case moscow      = "moscow"
+    case spb         = "spb"
+    case southRu     = "south_ru"
+    case ural        = "ural"
+    case siberia     = "siberia"
+    case farEast     = "far_east"
+    case uk          = "uk"
+    case germany     = "germany"
+    case turkey      = "turkey"
+    case centralAsia = "central_asia"
+    case usa         = "usa"
 
     var id: String { rawValue }
 
     func title(_ lang: AppLanguage) -> String {
         switch (self, lang) {
-        case (.crimea,  .ru): return "Крым"
-        case (.crimea,  .en): return "Crimea"
-        case (.moscow,  .ru): return "Москва"
-        case (.moscow,  .en): return "Moscow"
-        case (.spb,     .ru): return "Санкт-Петербург"
-        case (.spb,     .en): return "St. Petersburg"
-        case (.uk,      .ru): return "Британия"
-        case (.uk,      .en): return "Britain"
-        case (.germany, .ru): return "Германия"
-        case (.germany, .en): return "Germany"
+        case (.crimea,      .ru): return "Крым"
+        case (.crimea,      .en): return "Crimea"
+        case (.moscow,      .ru): return "Москва"
+        case (.moscow,      .en): return "Moscow"
+        case (.spb,         .ru): return "Санкт-Петербург"
+        case (.spb,         .en): return "St. Petersburg"
+        case (.southRu,     .ru): return "Юг России"
+        case (.southRu,     .en): return "Southern Russia"
+        case (.ural,        .ru): return "Урал"
+        case (.ural,        .en): return "Ural"
+        case (.siberia,     .ru): return "Сибирь"
+        case (.siberia,     .en): return "Siberia"
+        case (.farEast,     .ru): return "Дальний Восток"
+        case (.farEast,     .en): return "Far East"
+        case (.uk,          .ru): return "Британия"
+        case (.uk,          .en): return "Britain"
+        case (.germany,     .ru): return "Германия"
+        case (.germany,     .en): return "Germany"
+        case (.turkey,      .ru): return "Турция"
+        case (.turkey,      .en): return "Turkey"
+        case (.centralAsia, .ru): return "Казахстан"
+        case (.centralAsia, .en): return "Kazakhstan"
+        case (.usa,         .ru): return "США"
+        case (.usa,         .en): return "United States"
         }
     }
 
-    var mapPoint: CGPoint {
-        switch self {
-        case .crimea:  return CGPoint(x: 0.906, y: 0.742)
-        case .moscow:  return CGPoint(x: 0.848, y: 0.652)
-        case .spb:     return CGPoint(x: 0.798, y: 0.612)
-        case .uk:      return CGPoint(x: 0.652, y: 0.665)
-        case .germany: return CGPoint(x: 0.744, y: 0.692)
+    /// Calibrated normalized coordinates for each Earth projection (840x630 canvas, offset y:+44)
+    func mapPoint(for projection: GlobeProjection) -> CGPoint {
+        switch projection {
+        case .atlantic:
+            switch self {
+            case .crimea:      return CGPoint(x: 0.906, y: 0.742)
+            case .moscow:      return CGPoint(x: 0.858, y: 0.652)
+            case .spb:         return CGPoint(x: 0.798, y: 0.602)
+            case .southRu:     return CGPoint(x: 0.928, y: 0.732)
+            case .ural:        return CGPoint(x: 0.928, y: 0.668)
+            case .siberia:     return CGPoint(x: 0.936, y: 0.678)
+            case .farEast:     return CGPoint(x: 0.942, y: 0.708)
+            case .uk:          return CGPoint(x: 0.656, y: 0.664)
+            case .germany:     return CGPoint(x: 0.722, y: 0.678)
+            case .turkey:      return CGPoint(x: 0.892, y: 0.792)
+            case .centralAsia: return CGPoint(x: 0.942, y: 0.728)
+            case .usa:         return CGPoint(x: 0.194, y: 0.776)
+            }
+        case .eurasia:
+            switch self {
+            case .crimea:      return CGPoint(x: 0.242, y: 0.748)
+            case .moscow:      return CGPoint(x: 0.292, y: 0.658)
+            case .spb:         return CGPoint(x: 0.270, y: 0.612)
+            case .southRu:     return CGPoint(x: 0.278, y: 0.735)
+            case .ural:        return CGPoint(x: 0.405, y: 0.630)
+            case .siberia:     return CGPoint(x: 0.555, y: 0.632)
+            case .farEast:     return CGPoint(x: 0.848, y: 0.728)
+            case .uk:          return CGPoint(x: 0.092, y: 0.698)
+            case .germany:     return CGPoint(x: 0.145, y: 0.696)
+            case .turkey:      return CGPoint(x: 0.225, y: 0.798)
+            case .centralAsia: return CGPoint(x: 0.468, y: 0.718)
+            case .usa:         return CGPoint(x: 0.068, y: 0.742)
+            }
         }
     }
+
+    var mapPoint: CGPoint { mapPoint(for: .atlantic) }
 }
 
 struct ServerNode: Identifiable, Equatable {
@@ -93,10 +142,18 @@ struct ServerNode: Identifiable, Equatable {
     let code: CountryCode
     var pingMs: Int
     var bars: Int
-    let mapPoint: CGPoint
+    let atlanticPoint: CGPoint
+    let eurasiaPoint: CGPoint
 
     func country(_ lang: AppLanguage) -> String { lang == .ru ? countryRu : countryEn }
     func city(_ lang: AppLanguage) -> String    { lang == .ru ? cityRu : cityEn }
+
+    func mapPoint(for projection: GlobeProjection) -> CGPoint {
+        switch projection {
+        case .atlantic: return atlanticPoint
+        case .eurasia:  return eurasiaPoint
+        }
+    }
 }
 
 private struct LiveCryptoConfig: Codable {
@@ -120,6 +177,8 @@ private struct LiveStatsPayload: Codable {
     let direct: UInt64
     let ads: UInt64
     let active: Int?
+    let mobile_bypass: Int?
+    let active_sni: String?
 }
 
 /// Captures exact 1-RTT HTTP response latency (responseStart - requestStart) excluding cold TCP/TLS setup
@@ -239,6 +298,23 @@ final class KestrelEngine: ObservableObject {
             UserDefaults.standard.set(autoConnect, forKey: "verge_auto_connect")
         }
     }
+    @Published var whitelistBypass: Bool = false {
+        didSet {
+            guard oldValue != whitelistBypass else { return }
+            UserDefaults.standard.set(whitelistBypass, forKey: "verge_whitelist_bypass")
+            if isReadyForSideEffects {
+                if isPromoBuild {
+                    activeTunnelSni = (state == .connected && whitelistBypass) ? "max.ru" : ""
+                } else {
+                    restartLiveProxyIfConnected()
+                }
+                showToast(whitelistBypass ? l10n.toastWhitelistOn : l10n.toastWhitelistOff,
+                          kind: whitelistBypass ? .success : .info,
+                          duration: 2.8)
+            }
+        }
+    }
+    @Published var activeTunnelSni: String = ""
 
     // Custom Residential SOCKS5 Proxy Chain over VPN
     @Published var customProxyEnabled: Bool = false {
@@ -298,11 +374,30 @@ final class KestrelEngine: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("custom_proxy.conf").path
     }()
+    private let userLiveConfigPath: String = {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Verge", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("live_config.json").path
+    }()
     private let socksPort = 10808
     private let httpPort  = 10809
 
     var l10n: L10n { L10n(lang: language) }
     var selectedNode: ServerNode { nodes[min(selectedNodeIndex, max(0, nodes.count - 1))] }
+
+    var activeGlobeProjection: GlobeProjection {
+        if selectedNode.code == .jp { return .eurasia }
+        if selectedNode.code != .us {
+            switch originRegion {
+            case .ural, .siberia, .farEast, .centralAsia:
+                return .eurasia
+            default:
+                break
+            }
+        }
+        return .atlantic
+    }
 
     var formattedTimer: String {
         let h = elapsedSeconds / 3600
@@ -337,14 +432,17 @@ final class KestrelEngine: ObservableObject {
         if ud.object(forKey: "verge_auto_connect") != nil {
             self.autoConnect = ud.bool(forKey: "verge_auto_connect")
         }
+        if ud.object(forKey: "verge_whitelist_bypass") != nil {
+            self.whitelistBypass = ud.bool(forKey: "verge_whitelist_bypass")
+        }
 
         if isPromoBuild {
             self.nodes = [
-                ServerNode(id: UUID(), countryRu: "США",            countryEn: "United States",  cityRu: "Нью-Йорк",  cityEn: "New York",  ip: "198.51.100.11", port: 443, sni: "dl.google.com", code: .us, pingMs: 76,  bars: 4, mapPoint: CGPoint(x: 0.172, y: 0.755)),
-                ServerNode(id: UUID(), countryRu: "Германия",       countryEn: "Germany",        cityRu: "Франкфурт", cityEn: "Frankfurt", ip: "198.51.100.22", port: 443, sni: "dl.google.com", code: .de, pingMs: 42,  bars: 4, mapPoint: CGPoint(x: 0.744, y: 0.692)),
-                ServerNode(id: UUID(), countryRu: "Финляндия",      countryEn: "Finland",        cityRu: "Хельсинки", cityEn: "Helsinki",  ip: "198.51.100.33", port: 443, sni: "dl.google.com", code: .fi, pingMs: 31,  bars: 4, mapPoint: CGPoint(x: 0.772, y: 0.602)),
-                ServerNode(id: UUID(), countryRu: "Великобритания", countryEn: "United Kingdom", cityRu: "Лондон",    cityEn: "London",    ip: "203.0.113.44",  port: 443, sni: "dl.google.com", code: .gb, pingMs: 54,  bars: 4, mapPoint: CGPoint(x: 0.652, y: 0.665)),
-                ServerNode(id: UUID(), countryRu: "Япония",         countryEn: "Japan",          cityRu: "Токио",     cityEn: "Tokyo",     ip: "203.0.113.55",  port: 443, sni: "dl.google.com", code: .jp, pingMs: 142, bars: 3, mapPoint: CGPoint(x: 0.085, y: 0.785))
+                ServerNode(id: UUID(), countryRu: "США",            countryEn: "United States",  cityRu: "Нью-Йорк",  cityEn: "New York",  ip: "198.51.100.11", port: 443, sni: "dl.google.com", code: .us, pingMs: 76,  bars: 4, atlanticPoint: CGPoint(x: 0.194, y: 0.776), eurasiaPoint: CGPoint(x: 0.068, y: 0.742)),
+                ServerNode(id: UUID(), countryRu: "Германия",       countryEn: "Germany",        cityRu: "Франкфурт", cityEn: "Frankfurt", ip: "198.51.100.22", port: 443, sni: "dl.google.com", code: .de, pingMs: 42,  bars: 4, atlanticPoint: CGPoint(x: 0.722, y: 0.678), eurasiaPoint: CGPoint(x: 0.145, y: 0.696)),
+                ServerNode(id: UUID(), countryRu: "Финляндия",      countryEn: "Finland",        cityRu: "Хельсинки", cityEn: "Helsinki",  ip: "198.51.100.33", port: 443, sni: "dl.google.com", code: .fi, pingMs: 31,  bars: 4, atlanticPoint: CGPoint(x: 0.775, y: 0.596), eurasiaPoint: CGPoint(x: 0.252, y: 0.606)),
+                ServerNode(id: UUID(), countryRu: "Великобритания", countryEn: "United Kingdom", cityRu: "Лондон",    cityEn: "London",    ip: "203.0.113.44",  port: 443, sni: "dl.google.com", code: .gb, pingMs: 54,  bars: 4, atlanticPoint: CGPoint(x: 0.656, y: 0.664), eurasiaPoint: CGPoint(x: 0.092, y: 0.698)),
+                ServerNode(id: UUID(), countryRu: "Япония",         countryEn: "Japan",          cityRu: "Токио",     cityEn: "Tokyo",     ip: "203.0.113.55",  port: 443, sni: "dl.google.com", code: .jp, pingMs: 142, bars: 3, atlanticPoint: CGPoint(x: 0.922, y: 0.812), eurasiaPoint: CGPoint(x: 0.922, y: 0.812))
             ]
             self.pingHistory = [78, 76, 75, 77, 74, 76, 75, 76]
         } else {
@@ -360,18 +458,24 @@ final class KestrelEngine: ObservableObject {
             let cityEn  = liveKeys?.city_en ?? "New York"
 
             self.nodes = [
-                ServerNode(id: UUID(), countryRu: cRu, countryEn: cEn, cityRu: cityRu, cityEn: cityEn, ip: effIP, port: effPort, sni: effSni, code: .us, pingMs: 144, bars: 4, mapPoint: CGPoint(x: 0.172, y: 0.755))
+                ServerNode(id: UUID(), countryRu: cRu, countryEn: cEn, cityRu: cityRu, cityEn: cityEn, ip: effIP, port: effPort, sni: effSni, code: .us, pingMs: 144, bars: 4, atlanticPoint: CGPoint(x: 0.194, y: 0.776), eurasiaPoint: CGPoint(x: 0.068, y: 0.742))
             ]
             self.pingHistory = [144]
             loadSavedCustomProxy()
             detectActiveNetworkService()
             measureRealPings()
-            if let expectedHash = liveKeys?.access_key_sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-               !expectedHash.isEmpty,
-               let saved = ud.string(forKey: Self.liveKeyDefaultsKey),
-               Self.sha256Hex(saved) == expectedHash {
-                self.activeKey = saved
-                self.isActivated = true
+            if let saved = ud.string(forKey: Self.liveKeyDefaultsKey) {
+                if FileManager.default.fileExists(atPath: userLiveConfigPath),
+                   effIP != Self.placeholderServerIP,
+                   saved.hasPrefix("VERGE-SELFHOST-") {
+                    self.activeKey = saved
+                    self.isActivated = true
+                } else if let expectedHash = liveKeys?.access_key_sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                          !expectedHash.isEmpty,
+                          Self.sha256Hex(saved) == expectedHash {
+                    self.activeKey = saved
+                    self.isActivated = true
+                }
             }
         }
 
@@ -406,6 +510,13 @@ final class KestrelEngine: ObservableObject {
     }
 
     private func loadLiveKeys() {
+        let userURL = URL(fileURLWithPath: userLiveConfigPath)
+        if let data = try? Data(contentsOf: userURL),
+           let cfg = try? JSONDecoder().decode(LiveCryptoConfig.self, from: data),
+           Self.isValidLiveConfig(cfg) {
+            self.liveKeys = cfg
+            return
+        }
         guard let url = Bundle.main.url(forResource: "live_config", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let cfg = try? JSONDecoder().decode(LiveCryptoConfig.self, from: data) else {
@@ -414,13 +525,92 @@ final class KestrelEngine: ObservableObject {
         self.liveKeys = cfg
     }
 
+    private static func isHex64(_ s: String) -> Bool {
+        guard s.count == 64 else { return false }
+        return s.unicodeScalars.allSatisfy {
+            ($0.value >= 48 && $0.value <= 57) ||
+            ($0.value >= 65 && $0.value <= 70) ||
+            ($0.value >= 97 && $0.value <= 102)
+        }
+    }
+
+    private static func isValidLiveConfig(_ cfg: LiveCryptoConfig) -> Bool {
+        let ip = cfg.server_ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return isHex64(cfg.psk) && isHex64(cfg.srv_pub) && isHex64(cfg.cli_priv) &&
+               !ip.isEmpty && ip != placeholderServerIP
+    }
+
+    /// Parses a self-hosted `verge://<base64url-json>` access link or raw JSON config
+    private static func parseVergeConfigPayload(_ raw: String) -> LiveCryptoConfig? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let jsonData: Data?
+        if trimmed.lowercased().hasPrefix("verge://") {
+            let body = String(trimmed.dropFirst("verge://".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var b64 = body
+                .replacingOccurrences(of: "-", with: "+")
+                .replacingOccurrences(of: "_", with: "/")
+            let rem = b64.count % 4
+            if rem > 0 { b64 += String(repeating: "=", count: 4 - rem) }
+            jsonData = Data(base64Encoded: b64)
+        } else if trimmed.hasPrefix("{") && trimmed.hasSuffix("}") {
+            jsonData = trimmed.data(using: .utf8)
+        } else {
+            return nil
+        }
+
+        guard let data = jsonData,
+              let cfg = try? JSONDecoder().decode(LiveCryptoConfig.self, from: data),
+              isValidLiveConfig(cfg) else {
+            return nil
+        }
+        return cfg
+    }
+
+    private func applyNodeFromConfig(_ cfg: LiveCryptoConfig) {
+        let effIP   = cfg.server_ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? Self.placeholderServerIP
+        let effPort = cfg.server_port ?? 443
+        let effSni  = (cfg.sni?.isEmpty == false) ? cfg.sni! : "dl.google.com"
+        let cRu     = cfg.country_ru ?? "Свой сервер"
+        let cEn     = cfg.country_en ?? "Custom VPS"
+        let cityRu  = cfg.city_ru ?? effIP
+        let cityEn  = cfg.city_en ?? effIP
+        self.nodes = [
+            ServerNode(id: UUID(), countryRu: cRu, countryEn: cEn, cityRu: cityRu, cityEn: cityEn,
+                       ip: effIP, port: effPort, sni: effSni, code: .us, pingMs: 80, bars: 4,
+                       atlanticPoint: CGPoint(x: 0.194, y: 0.776), eurasiaPoint: CGPoint(x: 0.068, y: 0.742))
+        ]
+        self.selectedNodeIndex = 0
+        self.pingHistory = [80]
+        measureRealPings()
+    }
+
     private static func sha256Hex(_ s: String) -> String {
         let digest = SHA256.hash(data: Data(s.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     func activate(key raw: String) -> Bool {
-        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isPromoBuild, let imported = Self.parseVergeConfigPayload(trimmed) {
+            if let encoded = try? JSONEncoder().encode(imported) {
+                try? encoded.write(to: URL(fileURLWithPath: userLiveConfigPath), options: .atomic)
+                chmod(userLiveConfigPath, 0o600)
+            }
+            self.liveKeys = imported
+            applyNodeFromConfig(imported)
+            let label = "VERGE-SELFHOST-\(imported.server_ip ?? "VPS")"
+            activeKey = label
+            UserDefaults.standard.set(label, forKey: Self.liveKeyDefaultsKey)
+            withAnimation(.spring(duration: 0.45, bounce: 0)) {
+                showCelebration = true
+            }
+            return true
+        }
+
+        let clean = trimmed.uppercased()
         if isPromoBuild {
             guard clean == Self.promoDemoKey || (clean.hasPrefix("VRG-") && clean.count >= 12) else {
                 return false
@@ -454,6 +644,11 @@ final class KestrelEngine: ObservableObject {
         disconnect()
         if !isPromoBuild {
             UserDefaults.standard.removeObject(forKey: Self.liveKeyDefaultsKey)
+            if FileManager.default.fileExists(atPath: userLiveConfigPath) {
+                try? FileManager.default.removeItem(atPath: userLiveConfigPath)
+                liveKeys = nil
+                loadLiveKeys()
+            }
         }
         withAnimation(.spring(duration: 0.35, bounce: 0)) {
             isActivated = false
@@ -464,30 +659,47 @@ final class KestrelEngine: ObservableObject {
 
     func detectApproximateOrigin() {
         Task {
-            guard let url = URL(string: "https://ipwho.is/") else { return }
-            var req = URLRequest(url: url, timeoutInterval: 3.0)
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            do {
-                let (data, _) = try await URLSession.shared.data(for: req)
-                if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let lat = json["latitude"] as? Double,
-                   let lon = json["longitude"] as? Double {
-                    let mapped = Self.bucketRegion(lat: lat, lon: lon)
-                    await MainActor.run {
-                        self.originRegion = mapped
-                        self.detectedRegionNote = "IP ~250 km"
+            let endpoints = ["https://ipwho.is/", "https://get.geojs.io/v1/ip/geo.json"]
+            for rawUrl in endpoints {
+                guard let url = URL(string: rawUrl) else { continue }
+                var req = URLRequest(url: url, timeoutInterval: 3.5)
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                do {
+                    let (data, _) = try await URLSession.shared.data(for: req)
+                    if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        let lat: Double? = (json["latitude"] as? Double)
+                            ?? (json["latitude"] as? String).flatMap(Double.init)
+                        let lon: Double? = (json["longitude"] as? Double)
+                            ?? (json["longitude"] as? String).flatMap(Double.init)
+                        if let lat, let lon {
+                            let mapped = Self.bucketRegion(lat: lat, lon: lon)
+                            await MainActor.run {
+                                self.originRegion = mapped
+                                self.detectedRegionNote = "IP ~250 km"
+                            }
+                            return
+                        }
                     }
+                } catch {
+                    continue
                 }
-            } catch { }
+            }
         }
     }
 
     private static func bucketRegion(lat: Double, lon: Double) -> OriginRegion {
-        if lat >= 43.8 && lat <= 46.8 && lon >= 31.5 && lon <= 37.5 { return .crimea }
-        if lat >= 58.0 && lat <= 61.5 && lon >= 27.5 && lon <= 33.5 { return .spb }
-        if lat >= 53.5 && lat <= 58.0 && lon >= 34.0 && lon <= 42.0 { return .moscow }
-        if lat >= 49.5 && lat <= 60.5 && lon >= -8.5 && lon <= 2.5  { return .uk }
-        if lat >= 45.0 && lat <= 55.5 && lon >= 3.0 && lon <= 18.0  { return .germany }
+        if lon < -30.0 { return .usa }
+        if lat >= 44.0 && lat <= 46.6 && lon >= 32.0 && lon <= 36.8 { return .crimea }
+        if lat >= 42.5 && lat <= 48.5 && lon >= 36.8 && lon <= 45.5 { return .southRu }
+        if lat >= 36.0 && lat <= 42.5 && lon >= 26.0 && lon <= 45.0 { return .turkey }
+        if lat >= 58.0 && lat <= 62.5 && lon >= 27.0 && lon <= 34.5 { return .spb }
+        if lat >= 52.0 && lat <= 58.5 && lon >= 33.5 && lon <= 46.0 { return .moscow }
+        if lat >= 49.5 && lat <= 60.5 && lon >= -10.5 && lon <= 2.5 { return .uk }
+        if lat >= 42.0 && lat <= 56.5 && lon >= 2.5 && lon <= 26.0  { return .germany }
+        if lat >= 40.0 && lat <= 52.0 && lon >= 46.5 && lon <= 88.0 { return .centralAsia }
+        if lat >= 52.0 && lat <= 68.0 && lon >= 46.0 && lon <= 68.0 { return .ural }
+        if lat >= 42.0 && lat <= 68.0 && lon >= 115.0 && lon <= 165.0 { return .farEast }
+        if lat >= 50.0 && lat <= 72.0 && lon >= 68.0 && lon <= 115.0 { return .siberia }
         return .moscow
     }
 
@@ -756,6 +968,7 @@ final class KestrelEngine: ObservableObject {
         let keys = liveKeys
         let bin = Bundle.main.url(forResource: "kestrel-proxy", withExtension: nil)
         let failMsg = l10n.proxyTestFailed
+        let useWhitelist = whitelistBypass
 
         Task.detached(priority: .userInitiated) {
             defer { try? FileManager.default.removeItem(atPath: testConf) }
@@ -772,12 +985,16 @@ final class KestrelEngine: ObservableObject {
                 keys.psk, keys.srv_pub, keys.cli_priv,
                 "0", "0", "-", "-", testConf
             ]
+            var env = ProcessInfo.processInfo.environment
             let (physIface, _) = Self.detectPhysicalInterfaceAndGateway()
             if !physIface.isEmpty {
-                var env = ProcessInfo.processInfo.environment
                 env["KESTREL_BIND_IF"] = physIface
-                proc.environment = env
             }
+            if useWhitelist {
+                env["KESTREL_MOBILE_BYPASS"] = "1"
+                env["KESTREL_WHITELIST_SNI"] = "max.ru"
+            }
+            proc.environment = env
             proc.standardOutput = Pipe()
             proc.standardError = Pipe()
             do {
@@ -855,6 +1072,7 @@ final class KestrelEngine: ObservableObject {
                 withAnimation(.spring(duration: 0.42, bounce: 0)) {
                     state = .connected
                     tunActive = tunMode
+                    activeTunnelSni = whitelistBypass ? "max.ru" : ""
                     uploadVal = 24; uploadUnit = "MB/S"
                     downloadVal = 300; downloadUnit = "MB/S"
                     blockedAdsCount = 14
@@ -928,6 +1146,7 @@ final class KestrelEngine: ObservableObject {
             stopLiveKestrelDaemon()
         }
         tunActive = false
+        activeTunnelSni = ""
         withAnimation(.spring(duration: 0.30, bounce: 0)) {
             state = .disconnected
             elapsedSeconds = 0
@@ -1326,12 +1545,19 @@ final class KestrelEngine: ObservableObject {
         ]
         // Bind outgoing kestrel sockets to the physical Wi-Fi/Ethernet interface (IP_BOUND_IF)
         // so L3 TUN mode (utun) NEVER loops server or DIRECT traffic!
+        var env = ProcessInfo.processInfo.environment
         let (physIface, _) = Self.detectPhysicalInterfaceAndGateway()
         if !physIface.isEmpty {
-            var env = ProcessInfo.processInfo.environment
             env["KESTREL_BIND_IF"] = physIface
-            proc.environment = env
         }
+        if whitelistBypass {
+            env["KESTREL_MOBILE_BYPASS"] = "1"
+            env["KESTREL_WHITELIST_SNI"] = "max.ru"
+        } else {
+            env.removeValue(forKey: "KESTREL_MOBILE_BYPASS")
+            env.removeValue(forKey: "KESTREL_WHITELIST_SNI")
+        }
+        proc.environment = env
         proc.standardOutput = Pipe()
         proc.standardError = Pipe()
         do {
@@ -1543,6 +1769,9 @@ final class KestrelEngine: ObservableObject {
                     self.vpnConnsCount = st.vpn
                     self.directConnsCount = st.direct
                     self.activeConnsCount = st.active ?? 0
+                    if let sni = st.active_sni, !sni.isEmpty {
+                        self.activeTunnelSni = sni
+                    }
                 }
 
                 let (uVal, uUnit) = Self.formatRate(dTx)

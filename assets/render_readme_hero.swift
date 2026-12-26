@@ -84,16 +84,8 @@ for (pt, col, rad) in glows {
     }
 }
 
-// 3. Concentric orbital rings & glowing route arc spanning from left typography to right icon cluster
+// 3. Subtle bottom planetary horizon curve & glowing route arc (clean Liquid Glass look without circles)
 ctx.saveGState()
-let orbitCenter = CGPoint(x: 1185, y: 264)
-for (rad, alpha) in [(170.0, 0.16), (255.0, 0.10), (350.0, 0.055)] as [(CGFloat, CGFloat)] {
-    ctx.setStrokeColor(cgColor(0.42, 0.95, 0.72, alpha))
-    ctx.setLineWidth(1.5)
-    ctx.strokeEllipse(in: CGRect(x: orbitCenter.x - rad, y: orbitCenter.y - rad, width: rad * 2, height: rad * 2))
-}
-
-// Subtle bottom planetary horizon curve
 let planetR: CGFloat = 1950
 let planetC = CGPoint(x: W * 0.5, y: -planetR + 74)
 let planetRect = CGRect(x: planetC.x - planetR, y: planetC.y - planetR, width: planetR * 2, height: planetR * 2)
@@ -133,7 +125,7 @@ drawIcon(emeraldPath, center: CGPoint(x: 1185, y: 268), size: 280, angleDeg:  0.
 let leftX: CGFloat = 96
 
 // Top pill badge
-let pillText = "OPEN SOURCE  ·  VERGE v1.3"
+let pillText = "OPEN SOURCE  ·  VERGE v1.4"
 let pillAttrs: [NSAttributedString.Key: Any] = [
     .font: NSFont.monospacedSystemFont(ofSize: 16, weight: .semibold),
     .foregroundColor: NSColor(calibratedRed: 0.48, green: 0.96, blue: 0.72, alpha: 1.0),
@@ -184,8 +176,8 @@ NSAttributedString(string: subLine2, attributes: sub2Attrs)
 
 // Bottom 3 spec chips
 let chips = lang == "ru"
-    ? ["2.08 Гбит/с AEAD", "Маскировка TLS 1.3", "0 зависимостей"]
-    : ["2.08 Gbps AEAD", "TLS 1.3 Camouflage", "0 External Deps"]
+    ? ["4.15 Гбит/с AEAD", "Маскировка TLS 1.3", "0 зависимостей"]
+    : ["4.15 Gbps AEAD", "TLS 1.3 Camouflage", "0 External Deps"]
 var chipX = leftX
 for chip in chips {
     let cAttrs: [NSAttributedString.Key: Any] = [

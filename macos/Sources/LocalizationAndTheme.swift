@@ -51,6 +51,11 @@ enum AppTheme: String, CaseIterable, Identifiable {
     }
 }
 
+enum GlobeProjection: String, Equatable {
+    case atlantic
+    case eurasia
+}
+
 /// Static memory cache - loads Earth and Liquid Glass icon assets once for zero-flicker 120fps rendering
 enum EarthAssetCache {
     static let wideEarth: NSImage? = {
@@ -65,6 +70,22 @@ enum EarthAssetCache {
         }
         return nil
     }()
+
+    static let asiaEarth: NSImage? = {
+        if let url = Bundle.main.url(forResource: "earth_asia", withExtension: "png"),
+           FileManager.default.fileExists(atPath: url.path),
+           let img = NSImage(contentsOfFile: url.path) {
+            return img
+        }
+        return nil
+    }()
+
+    static func earth(for projection: GlobeProjection) -> NSImage? {
+        switch projection {
+        case .atlantic: return wideEarth
+        case .eurasia:  return asiaEarth ?? wideEarth
+        }
+    }
 
     static let icons: [AppTheme: NSImage] = {
         var map: [AppTheme: NSImage] = [:]
@@ -166,8 +187,8 @@ struct L10n {
 
     // Onboarding
     var welcomeTitle: String      { t("Добро пожаловать в Verge", "Welcome to Verge") }
-    var welcomeSubtitle: String   { t("Введите ключ доступа, чтобы открыть свободный и быстрый интернет", "Enter your access key to start a private, fast connection") }
-    var keyPlaceholder: String    { t("Введите ваш ключ доступа", "Enter your access key") }
+    var welcomeSubtitle: String   { t("Введите ключ доступа или вставьте ссылку verge:// от вашего VPS", "Enter your access key or paste a verge:// link from your VPS") }
+    var keyPlaceholder: String    { t("Ключ доступа или ссылка verge://...", "Access key or verge://... link") }
     var activateBtn: String       { t("Активировать ключ", "Activate Key") }
     var fillTestKey: String       { t("Вставить демо-ключ", "Use demo key") }
     var invalidKey: String        { t("Неверный ключ доступа. Проверьте символы и попробуйте снова", "Invalid access key. Check the characters and try again") }
@@ -196,6 +217,10 @@ struct L10n {
     var smartModeTitle: String    { t("Умный режим (для России)", "Smart Split Mode") }
     var smartModeDesc: String     { t("Зарубежные сервисы через США, банки РФ, Ozon и Госуслуги - напрямую", "Global services via US, Russian banks and local sites go direct") }
 
+    var whitelistTitle: String    { t("Обход белых списков (мобильная сеть)", "Whitelist Bypass (Cellular Hotspot)") }
+    var whitelistDesc: String     { t("Фрагментация SNI и каскад max.ru / vk.com при раздаче интернета с телефона", "3-segment SNI fragmentation and Russian whitelist SNI cascade for cellular hotspot") }
+    var whitelistBadge: String    { t("Обход БС", "Whitelist Bypass") }
+
     var adBlockTitle: String      { t("Блокировка рекламы", "Ad & Tracker Blocker") }
     var adBlockDesc: String       { t("Скрывает баннеры и скрытые трекеры по базе 1 000+ доменов", "Blocks banners and hidden trackers across 1,000+ domains") }
 
@@ -218,11 +243,10 @@ struct L10n {
     var settingsTitle: String     { t("Настройки", "Settings") }
     var languageLabel: String     { t("Язык интерфейса", "Language") }
     var themeLabel: String        { t("Цветовая тема", "Color Theme") }
-    var originLabel: String       { t("Ваш регион на карте (радиус ~250 км)", "Your Map Region (~250 km radius)") }
+    var shortcutsLabel: String    { t("Горячие клавиши", "Keyboard Shortcuts") }
     var accessKeyLabel: String    { t("Ключ доступа", "Access Key") }
     var keyActive: String         { t("Активен", "Active") }
     var changeKeyBtn: String      { t("Сменить ключ", "Change Key") }
-    var autoDetectBtn: String     { t("Определить по IP", "Auto-detect IP") }
     var copyKeyHint: String       { t("Скопировать ключ", "Copy key") }
 
     // Quiet status toasts
@@ -231,4 +255,6 @@ struct L10n {
     var toastTunFallback: String  { t("Подключено через прокси (для Antigravity включите TUN)", "Connected via proxy (enable TUN for Antigravity)") }
     var toastConnectFail: String  { t("Не удалось запустить канал. Попробуйте ещё раз", "Could not start tunnel. Please try again") }
     var toastProxySaved: String   { t("Свой прокси сохранён и применён", "Custom proxy saved and applied") }
+    var toastWhitelistOn: String  { t("Обход белых списков включён (SNI-каскад)", "Whitelist bypass enabled (SNI cascade)") }
+    var toastWhitelistOff: String { t("Обход белых списков выключен", "Whitelist bypass disabled") }
 }

@@ -17,6 +17,11 @@ UNIT_PATH="/etc/systemd/system/kestrel-proxy.service"
 ENV_FILE="$ETC_DIR/server.env"
 ROUTES_FILE="$ETC_DIR/routes.conf"
 
+if ! command -v cc >/dev/null 2>&1 || ! command -v make >/dev/null 2>&1; then
+    echo "==> Installing C99 build toolchain (build-essential)"
+    apt-get update -qq && apt-get install -y -qq build-essential
+fi
+
 echo "==> [1/5] Building kestrel-proxy (pure C99, -O3 -flto)"
 make -C "$CORE_DIR" clean
 make -C "$CORE_DIR" kestrel-proxy-linux-x86_64
@@ -59,13 +64,30 @@ KESTREL_ROUTES=${ROUTES_FILE}
 EOF
     chmod 600 "$ENV_FILE"
 
+    PUB_IP="$(curl -4 -fsS --max-time 4 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')"
+    PUB_IP="${PUB_IP:-YOUR_SERVER_IP}"
+    SNI_DEF="${VERGE_SNI:-dl.google.com}"
+
+    JSON_CFG="{\"psk\":\"${PSK}\",\"srv_pub\":\"${SRV_PUB}\",\"cli_priv\":\"${CLI_PRIV}\",\"server_ip\":\"${PUB_IP}\",\"server_port\":443,\"sni\":\"${SNI_DEF}\"}"
+    VERGE_URI="verge://$(printf '%s' "$JSON_CFG" | base64 | tr -d '\n' | tr '+/' '-_' | tr -d '=')"
+
+    cat > "$ETC_DIR/client-link.txt" << EOF
+${VERGE_URI}
+EOF
+    chmod 600 "$ETC_DIR/client-link.txt"
+
     echo ""
     echo "====================================================================="
-    echo " NEW CLIENT KEYS GENERATED (save into local secrets/verge_live_keys.env)"
+    echo " 1-CLICK ACCESS LINK (paste straight into Verge.app onboarding!):"
     echo "====================================================================="
-    echo "PSK=${PSK}"
-    echo "SRV_PUB=${SRV_PUB}"
-    echo "CLI_PRIV=${CLI_PRIV}"
+    echo "${VERGE_URI}"
+    echo ""
+    echo "Saved locally on server (chmod 600): $ETC_DIR/client-link.txt"
+    echo "Raw keys (for secrets/verge_live_keys.env):"
+    echo "  PSK=${PSK}"
+    echo "  SRV_PUB=${SRV_PUB}"
+    echo "  CLI_PRIV=${CLI_PRIV}"
+    echo "  SERVER_IP=${PUB_IP}"
     echo "====================================================================="
     echo ""
 else

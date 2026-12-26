@@ -16,13 +16,30 @@
 </p>
 
 <p align="center">
+  <a href="#подключите-свой-сервер-за-3-минуты"><strong>Свой сервер за 3 мин (verge://)</strong></a> &nbsp;·&nbsp;
   <a href="#ключевые-возможности">Возможности</a> &nbsp;·&nbsp;
   <a href="#архитектура">Архитектура</a> &nbsp;·&nbsp;
   <a href="#темы-liquid-glass-и-dmg">Темы и DMG</a> &nbsp;·&nbsp;
-  <a href="#быстрый-старт">Быстрый старт</a> &nbsp;·&nbsp;
+  <a href="#быстрый-старт">Сборка</a> &nbsp;·&nbsp;
   <a href="#бенчмарки-и-характеристики">Бенчмарки</a> &nbsp;·&nbsp;
   <a href="#документация">Документация</a>
 </p>
+
+---
+
+## Подключите свой сервер за 3 минуты
+
+Xcode и ручная компиляция не нужны - скачайте готовый `.dmg` для Mac и подключите свой VPS одной ссылкой `verge://...`:
+
+1. **Установите Verge на любой Ubuntu 22.04 / 24.04 VPS (открыт порт TCP 443):**
+   ```bash
+   git clone https://github.com/orva-dev/verge-vpn.git && cd verge-vpn && sudo ./server/deploy.sh
+   ```
+   Скрипт сам соберёт `kestrel-proxy`, сгенерирует X25519-ключи + PSK, включит TCP BBR, запустит сервис и выдаст готовую однострочную ссылку **`verge://...`**.
+2. **Установите Verge на Mac:** скачайте **`Verge-v1.4.0-macOS-arm64.dmg`** в разделе [Releases](https://github.com/orva-dev/verge-vpn/releases), перетащите **Verge** в **Applications** и вставьте ссылку **`verge://...`** на экране приветствия.
+3. **Подробный гайд:** [Свой сервер Verge за 3 минуты (`docs/SELF_HOSTING.ru.md`)](docs/SELF_HOSTING.ru.md) - включая настройку настоящего Decoy-сайта на Nginx и подключение резидентского SOCKS5 для ИИ.
+
+> Хотите сначала просто посмотреть 120fps-интерфейс без VPS? Скачайте **`Verge-Promo-v1.4.0-macOS-arm64.dmg`** из Releases и введите демо-ключ `VRG-DEMO-2026-KEY1`.
 
 ---
 
@@ -34,7 +51,8 @@
 | **Маскировка под TLS 1.3 и Decoy** | На TCP-443 1-RTT рукопожатие оборачивается в валидные пакеты TLS 1.3 `ClientHello`/`ServerHello` с $O(1)$ проверкой `probe_tag`. Активный пробинг и браузеры прозрачно проксируются байт-в-байт на реальный HTTPS-сайт (`Nginx`). |
 | **0-RTT пул прогретых туннелей** | `Kestrel v6` держит в фоне готовые зашифрованные соединения и отправляет первый пакет приложения вместе с заголовком `0xFD` Fast CONNECT в одном кадре без лишнего RTT. |
 | **L3 TUN для всех приложений + SNI** | Перехватывает трафик всех программ на macOS и iOS через `utun` (`hev-socks5-tunnel`) без FakeIP-отравления DNS. Извлекает TLS SNI и HTTP `Host` на лету для блокировки рекламы, умного разделения трафика (РФ напрямую) и цепочки личного SOCKS5 (`0xFC`). |
-| **Нативные клиенты Apple** | SwiftUI + AppKit приложение для macOS (120fps дуга Земли, радиальный спидометр, тест скорости с честным 1-RTT пингом, иконка в Menu Bar, Retina `.dmg`) и iOS `NEPacketTunnelProvider` + Dynamic Island Live Activity с бюджетом памяти `<= 18 МБ` (лимит Jetsam 50 МБ). |
+| **Подключение в 1 клик (`verge://`)** | `server/deploy.sh` выдаёт готовую ссылку `verge://...` с ключами вашего VPS - вставьте её в `Verge.app`, и всё заработает без пересборки. |
+| **Нативные клиенты Apple** | SwiftUI + AppKit приложение для macOS (120fps дуга Земли с проекциями Атлантики и Евразии, радиальный спидометр, тест скорости с честным 1-RTT пингом, иконка в Menu Bar, Retina `.dmg`) и iOS `NEPacketTunnelProvider` + Dynamic Island Live Activity с бюджетом памяти `<= 18 МБ` (лимит Jetsam 50 МБ). |
 | **Роутеры OpenWrt** | Компактный бинарник `sabled` под `mips_24kc` (big-endian) в связке с `dnsmasq-full` `nftset` - выборочная маршрутизация доменов без многомегабайтных баз `geosite.dat` и `geoip.dat`. |
 
 ---
@@ -102,8 +120,15 @@ make -C core test-san
 
 ```bash
 ./macos/build_apps.sh --promo-only
-./macos/create_dmg.sh "build/Verge Promo.app" "dist/Verge-Promo-macOS-arm64.dmg" "Verge Promo" "v1.3 · Demo" ru
-open "dist/Verge-Promo-macOS-arm64.dmg"
+./macos/create_dmg.sh "build/Verge Promo.app" "dist/Verge-Promo-v1.4.0-macOS-arm64.dmg" "Verge Promo" "v1.4 · Demo" ru
+open "dist/Verge-Promo-v1.4.0-macOS-arm64.dmg"
+```
+
+Сборка полного открытого клиента для своего VPS (`Verge.app` с ядром `kestrel-proxy`, без зашитых ключей):
+```bash
+./scripts/fetch_hev_tunnel.sh   # опционально: включает режим «Все приложения (TUN)»
+./macos/build_apps.sh --open-live
+./macos/create_dmg.sh "build/Verge.app" "dist/Verge-v1.4.0-macOS-arm64.dmg" "Verge" "v1.4" ru
 ```
 
 <details>
@@ -159,7 +184,7 @@ make -C core openwrt-mips OPENWRT_SDK=/path/to/openwrt-sdk-ath79-generic
 
 | Параметр | Значение | Комментарий |
 | :--- | :--- | :--- |
-| **Скорость In-Place AEAD** | **`2.08 Гбит/с`** (`5.31 мкс/пакет`) | ChaCha20-Poly1305 + маска BLAKE2s на кадрах 1380 Б (`make -C core test`, Apple Silicon `arm64`) |
+| **Скорость In-Place AEAD** | **`4.15 Гбит/с`** (`2.66 мкс/пакет`) | ChaCha20-Poly1305 + маска BLAKE2s на кадрах 1380 Б (`make -C core test`, Apple Silicon `arm64`) |
 | **Накладные расходы протокола** | **`26 Б`** (UDP) / **`31 Б`** (TCP-443) | На TCP включён 5-байтный заголовок записи TLS 1.3 `ApplicationData` |
 | **Внешние зависимости (`core/`)** | **`0`** библиотек | Только стандартный POSIX `libc` и `pthreads` |
 | **Профиль памяти iOS Extension** | **`<= 18 МБ`** RSS (цель) | `-DKESTREL_IOS_EMBEDDED`: пул 4 слота, до 128 соединений, стеки 64–96 КБ (лимит Jetsam 50 МБ) |
@@ -189,6 +214,7 @@ Verge/
 
 | Документ | Содержание |
 | :--- | :--- |
+| [Свой сервер за 3 минуты (`docs/SELF_HOSTING.ru.md`)](docs/SELF_HOSTING.ru.md) | Пошаговый деплой Ubuntu VPS, ссылка `verge://...`, Decoy-сайт на Nginx и резидентский SOCKS5 |
 | [Спецификация протокола (`docs/PROTOCOL.md`)](docs/PROTOCOL.md) | Форматы пакетов, 1-RTT X25519-рукопожатие, маскировка TLS 1.3 и опкоды Kestrel v6 (`0xFD`, `0xFC`) |
 | [Политика безопасности (`docs/SECURITY.md`)](docs/SECURITY.md) | Криптографическая модель, защита от активного пробинга, анти-реплей, защита от SSRF |
 | [Архитектура iOS (`docs/IOS_APP_PLAN.md`)](docs/IOS_APP_PLAN.md) | Встраивание `libkestrel_ios.a` + `libhev-socks5-tunnel.a`, бюджет Jetsam, Dynamic Island и виджеты |

@@ -2881,9 +2881,10 @@ static int run_proxy_client(cli_ctx_t *cli, uint16_t socks_port, uint16_t http_p
 
     const char *pmode = (cli->custom_proxy.mode == CUSTOM_PROXY_ALL) ? "all"
                       : (cli->custom_proxy.mode == CUSTOM_PROXY_AI)  ? "ai" : "off";
-    fprintf(stderr, "kestrel-proxy client v6 ready: SOCKS5=127.0.0.1:%u HTTP=127.0.0.1:%u -> %s:%u (split_ru=%d adblock=%d[%zu] pool=%d/%d custom_proxy=%s sni_sniff=1)\n",
+    fprintf(stderr, "kestrel-proxy client v6 ready: SOCKS5=127.0.0.1:%u HTTP=127.0.0.1:%u -> %s:%u (split_ru=%d adblock=%d[%zu] mobile_bypass=%d pool=%d/%d custom_proxy=%s sni_sniff=1)\n",
             (unsigned)socks_port, (unsigned)http_port, cli->srv_host, (unsigned)cli->srv_port,
             atomic_load(&cli->split_ru), atomic_load(&cli->adblock), cli->ad_set.count,
+            atomic_load(&cli->mobile_bypass),
             KESTREL_POOL_SIZE, KESTREL_POOL_WORKERS, pmode);
 
     while (!g_stop) {
@@ -2891,16 +2892,22 @@ static int run_proxy_client(cli_ctx_t *cli, uint16_t socks_port, uint16_t http_p
         nanosleep(&ts, NULL);
         if (cli->stats_file[0]) {
             char tmp[300];
+            char sni_snap[64];
+            pthread_mutex_lock(&cli->cfg_mu);
+            snprintf(sni_snap, sizeof(sni_snap), "%s", cli->active_sni[0] ? cli->active_sni : cli->sni);
+            pthread_mutex_unlock(&cli->cfg_mu);
             snprintf(tmp, sizeof(tmp), "%s.tmp", cli->stats_file);
             FILE *f = fopen(tmp, "w");
             if (f) {
-                fprintf(f, "{\"tx\":%llu,\"rx\":%llu,\"vpn\":%llu,\"direct\":%llu,\"ads\":%llu,\"active\":%d}\n",
+                fprintf(f, "{\"tx\":%llu,\"rx\":%llu,\"vpn\":%llu,\"direct\":%llu,\"ads\":%llu,\"active\":%d,\"mobile_bypass\":%d,\"active_sni\":\"%s\"}\n",
                         (unsigned long long)atomic_load(&g_tx_bytes),
                         (unsigned long long)atomic_load(&g_rx_bytes),
                         (unsigned long long)atomic_load(&g_vpn_conns),
                         (unsigned long long)atomic_load(&g_direct_conns),
                         (unsigned long long)atomic_load(&g_blocked_ads),
-                        atomic_load(&g_active_conns));
+                        atomic_load(&g_active_conns),
+                        atomic_load(&cli->mobile_bypass),
+                        sni_snap);
                 fclose(f);
                 rename(tmp, cli->stats_file);
             }
@@ -2967,6 +2974,14 @@ int main(int argc, char **argv) {
         }
         atomic_store(&cli.split_ru, (argc >= 11) ? atoi(argv[10]) : 1);
         atomic_store(&cli.adblock,  (argc >= 12) ? atoi(argv[11]) : 1);
+        const char *env_bypass = getenv("KESTREL_MOBILE_BYPASS");
+        atomic_store(&cli.mobile_bypass, (env_bypass && atoi(env_bypass) != 0) ? 1 : 0);
+        const char *env_wsni = getenv("KESTREL_WHITELIST_SNI");
+        if (env_wsni && env_wsni[0]) {
+            snprintf(cli.preferred_mobile_sni, sizeof(cli.preferred_mobile_sni), "%s", env_wsni);
+        }
+        snprintf(cli.active_sni, sizeof(cli.active_sni), "%s", cli.sni);
+        cli.mobile_sni_pinned = 0;
         cli.fast_open = 1;
         if (argc >= 13 && argv[12][0] && strcmp(argv[12], "-") != 0) {
             snprintf(cli.stats_file, sizeof(cli.stats_file), "%s", argv[12]);

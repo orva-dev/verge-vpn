@@ -8,12 +8,15 @@ BUILD_DIR="$ROOT/build"
 
 PROMO_ONLY=0
 LIVE_ONLY=0
+OPEN_LIVE=0
 for arg in "$@"; do
     case "$arg" in
         --promo-only) PROMO_ONLY=1 ;;
         --live-only)  LIVE_ONLY=1 ;;
+        --open-live)  OPEN_LIVE=1 ;;
         -h|--help)
-            echo "Usage: $0 [--promo-only | --live-only]"
+            echo "Usage: $0 [--promo-only | --live-only | --open-live]"
+            echo "  --open-live : Builds public Verge.app with kestrel-proxy & TUN helper (zero bundled secrets; users paste verge:// link)"
             echo "Env: VERGE_KEYS_FILE=/path/to/verge_live_keys.env (or VERGE_PSK/VERGE_SRV_PUB/VERGE_CLI_PRIV/VERGE_SERVER_IP)"
             exit 0
             ;;
@@ -59,10 +62,10 @@ fi
 
 mkdir -p "$BUILD_DIR"
 
-# Compile native C99 Kestrel v6 core binary when building Live app
-if [ "$PROMO_ONLY" != "1" ] && [ "$HAS_LIVE_KEYS" = "1" ]; then
+# Compile native C99 Kestrel v6 core binary when building Live or Open-Live app
+if [ "$PROMO_ONLY" != "1" ] && { [ "$HAS_LIVE_KEYS" = "1" ] || [ "$OPEN_LIVE" = "1" ]; }; then
     echo "==> Building core/kestrel-proxy (C99, -O3)"
-    make -C "$CORE_DIR" kestrel-proxy
+    make -C "$CORE_DIR" -B kestrel-proxy
 fi
 
 build_variant() {
@@ -82,7 +85,7 @@ build_variant() {
         "$MACOS_DIR/Info.plist" > "$CONTENTS/Info.plist"
 
     # Earth & Liquid Glass themed icon assets
-    for f in earth_geo.png AppIcon.icns AppIcon_emerald.png AppIcon_cobalt.png AppIcon_amber.png; do
+    for f in earth_geo.png earth_asia.png AppIcon.icns AppIcon_emerald.png AppIcon_cobalt.png AppIcon_amber.png; do
         if [ -f "$MACOS_DIR/Resources/$f" ]; then
             cp "$MACOS_DIR/Resources/$f" "$CONTENTS/Resources/$f"
         fi
@@ -109,7 +112,8 @@ build_variant() {
             cp "$MACOS_DIR/Resources/adblock.list" "$CONTENTS/Resources/adblock.list"
         fi
 
-        cat << JSON > "$CONTENTS/Resources/live_config.json"
+        if [ "$HAS_LIVE_KEYS" = "1" ] && [ "$OPEN_LIVE" != "1" ]; then
+            cat << JSON > "$CONTENTS/Resources/live_config.json"
 {
   "psk": "${EFF_PSK}",
   "srv_pub": "${EFF_SRV_PUB}",
@@ -120,7 +124,8 @@ build_variant() {
   "access_key_sha256": "${EFF_ACCESS_KEY_SHA256}"
 }
 JSON
-        chmod 600 "$CONTENTS/Resources/live_config.json"
+            chmod 600 "$CONTENTS/Resources/live_config.json"
+        fi
     fi
 
     echo "==> Compiling ${APP_NAME}.app (${SWIFT_TARGET})"
@@ -145,12 +150,12 @@ JSON
     echo "Built: $APP_DIR"
 }
 
-if [ "$PROMO_ONLY" != "1" ] && [ "$HAS_LIVE_KEYS" = "1" ]; then
+if [ "$PROMO_ONLY" != "1" ] && { [ "$HAS_LIVE_KEYS" = "1" ] || [ "$OPEN_LIVE" = "1" ]; }; then
     build_variant "Verge" "io.verge.kestrel.live" "" "1"
 elif [ "$PROMO_ONLY" != "1" ]; then
-    echo "Skipping Live Verge.app (no secrets provided; set VERGE_KEYS_FILE to build Live)."
+    echo "Skipping Live Verge.app (no secrets provided; use --open-live or set VERGE_KEYS_FILE)."
 fi
 
-if [ "$LIVE_ONLY" != "1" ]; then
+if [ "$LIVE_ONLY" != "1" ] && [ "$OPEN_LIVE" != "1" ]; then
     build_variant "Verge Promo" "io.verge.kestrel.promo" "-DVERGE_PROMO" "0"
 fi

@@ -57,6 +57,7 @@ struct ContentView: View {
     @State private var onboardingEntered: Bool = false
     @State private var keyCopied: Bool = false
     @State private var keyRevealed: Bool = false
+    @State private var showLaunchSplash: Bool = true
 
     // Custom SOCKS5 Proxy editor draft state
     @State private var draftQuickPaste: String = ""
@@ -92,8 +93,8 @@ struct ContentView: View {
             // Isolated 60fps Earth arc: Origin (~250km region) -> Destination country
             if engine.isActivated && activeTab == .home {
                 EarthRouteArcView(
-                    originPoint: engine.originRegion.mapPoint,
-                    destPoint: engine.selectedNode.mapPoint,
+                    originPoint: engine.originRegion.mapPoint(for: engine.activeGlobeProjection),
+                    destPoint: engine.selectedNode.mapPoint(for: engine.activeGlobeProjection),
                     originLabel: "\(engine.l10n.originPrefix) · \(engine.originRegion.title(engine.language))",
                     destLabel: engine.selectedNode.country(engine.language),
                     state: engine.state,
@@ -136,6 +137,14 @@ struct ContentView: View {
                 .allowsHitTesting(false)
             }
 
+            // Short ~0.8s launch reveal animation (glass V + glint + theme glow -> fades into app)
+            if showLaunchSplash {
+                VergeLaunchSplashOverlay(theme: engine.theme, reduceMotion: reduceMotion) {
+                    showLaunchSplash = false
+                }
+                .zIndex(100)
+            }
+
             // Hidden keyboard shortcuts: Cmd+1..5 tabs, Cmd+K connect/disconnect, Esc close modal
             Group {
                 Button("") { if engine.isActivated { withAnimation(.spring(duration: 0.28, bounce: 0)) { activeTab = .home } } }
@@ -166,6 +175,9 @@ struct ContentView: View {
         .animation(.spring(duration: 0.35, bounce: 0), value: engine.showCelebration)
         .animation(.spring(duration: 0.28, bounce: 0), value: engine.showProxySheet)
         .animation(.spring(duration: 0.26, bounce: 0), value: engine.toast)
+        .onChange(of: engine.showCelebration) { _, showing in
+            if showing { confettiStart = Date() }
+        }
         .onChange(of: engine.requestedTab) { _, tab in
             if let tab {
                 withAnimation(.spring(duration: 0.28, bounce: 0)) {
@@ -214,16 +226,40 @@ struct ContentView: View {
         return activeTab == .home ? 0.0 : 0.78
     }
 
-    // MARK: - Zero-Lag Cached Earth Backdrop
+    // MARK: - Zero-Lag Cached Earth Backdrop (Atlantic / Eurasia seamless crossfade)
     private var staticEarthBackdrop: some View {
-        ZStack(alignment: .bottom) {
-            if let img = EarthAssetCache.wideEarth {
-                Image(nsImage: img)
+        let isEurasia = (engine.activeGlobeProjection == .eurasia)
+        return ZStack(alignment: .bottom) {
+            if let atlanticImg = EarthAssetCache.wideEarth {
+                Image(nsImage: atlanticImg)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .frame(width: winW, height: winH)
                     .offset(y: 44)
+                    .opacity(isEurasia ? 0.0 : 1.0)
             }
+
+            if let asiaImg = EarthAssetCache.asiaEarth {
+                Image(nsImage: asiaImg)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: winW, height: winH)
+                    .offset(y: 44)
+                    .opacity(isEurasia ? 1.0 : 0.0)
+            }
+
+            // Subtle top feather so the y:+44 offset blends seamlessly into obsidian space
+            LinearGradient(
+                colors: [
+                    Color(red: 0.014, green: 0.018, blue: 0.016),
+                    Color(red: 0.014, green: 0.018, blue: 0.016).opacity(0.65),
+                    Color.clear
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 92)
+            .frame(maxHeight: .infinity, alignment: .top)
 
             // Crisp bottom vignette so bottom pills float legibly
             LinearGradient(
@@ -240,6 +276,7 @@ struct ContentView: View {
         }
         .frame(width: winW, height: winH)
         .clipped()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: engine.activeGlobeProjection)
         .allowsHitTesting(false)
     }
 
@@ -415,26 +452,14 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Celebration Screen with 60fps Confetti
+    // MARK: - Celebration Screen with 60fps Confetti & Animated Glass Checkmark
     private var celebrationView: some View {
         let l = engine.l10n
         return ZStack {
-            ConfettiBurstView(accent: engine.theme.accentMain, startDate: confettiStart)
+            ConfettiBurstView(accent: engine.theme.accentMain, startDate: confettiStart, reduceMotion: reduceMotion)
 
             VStack(spacing: 18) {
-                if let iconImg = EarthAssetCache.icon(for: engine.theme) {
-                    Image(nsImage: iconImg)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 96, height: 96)
-                        .shadow(color: engine.theme.accentMain.opacity(0.45), radius: 20, y: 6)
-                } else {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 48))
-                        .foregroundStyle(
-                            LinearGradient(colors: [engine.theme.accentLight, engine.theme.accentMain], startPoint: .top, endPoint: .bottom)
-                        )
-                }
+                AnimatedCheckmarkSeal(theme: engine.theme, reduceMotion: reduceMotion)
 
                 Text(l.congratsTitle)
                     .font(.system(size: 32, weight: .bold, design: .rounded))
@@ -553,6 +578,38 @@ struct ContentView: View {
                                 Capsule()
                                     .fill(Color.white.opacity(0.07))
                                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+                            )
+                        }
+                        .buttonStyle(TactileScaleStyle())
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    }
+
+                    if engine.whitelistBypass {
+                        Button {
+                            withAnimation(.spring(duration: 0.28, bounce: 0)) { activeTab = .features }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "shield.lefthalf.filled.badge.checkmark")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(engine.theme.accentLight)
+                                Text(l.whitelistBadge)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.88))
+                                if engine.state == .connected && !engine.activeTunnelSni.isEmpty {
+                                    Text(engine.activeTunnelSni)
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundColor(engine.theme.accentLight)
+                                        .padding(.horizontal, 5.5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(engine.theme.accentMain.opacity(0.20)))
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule()
+                                    .fill(engine.theme.accentDark.opacity(0.30))
+                                    .overlay(Capsule().strokeBorder(engine.theme.accentLight.opacity(0.42), lineWidth: 0.8))
                             )
                         }
                         .buttonStyle(TactileScaleStyle())
@@ -1145,6 +1202,38 @@ struct ContentView: View {
                     Image(systemName: "arrow.right")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.white.opacity(0.32))
+                    if engine.whitelistBypass {
+                        Button {
+                            withAnimation(.spring(duration: 0.28, bounce: 0)) { activeTab = .features }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "shield.lefthalf.filled.badge.checkmark")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(engine.theme.accentLight)
+                                Text(l.whitelistBadge)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.88))
+                                if engine.state == .connected && !engine.activeTunnelSni.isEmpty {
+                                    Text(engine.activeTunnelSni)
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundColor(engine.theme.accentLight)
+                                        .padding(.horizontal, 5.5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(engine.theme.accentMain.opacity(0.20)))
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule()
+                                    .fill(engine.theme.accentDark.opacity(0.30))
+                                    .overlay(Capsule().strokeBorder(engine.theme.accentLight.opacity(0.42), lineWidth: 0.8))
+                            )
+                        }
+                        .buttonStyle(TactileScaleStyle())
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    }
+
                     if engine.customProxyEnabled && engine.hasValidCustomProxy {
                         routeStepPill(icon: "network.badge.shield.half.filled",
                                       title: engine.customProxyHost,
@@ -1463,7 +1552,7 @@ struct ContentView: View {
     // MARK: - Tab 4: 100% Real Engine-Wired VPN Features (Zero Fake Toggles)
     private var featuresStage: some View {
         let l = engine.l10n
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(l.featuresTitle)
@@ -1490,12 +1579,12 @@ struct ContentView: View {
                     .transition(.opacity)
                 }
             }
-            .padding(.top, 30)
+            .padding(.top, 26)
 
             // Featured Smart Split Card (Russian everyday services direct)
             HStack(spacing: 12) {
                 featureIcon("wand.and.stars")
-                VStack(alignment: .leading, spacing: 2.5) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(l.smartModeTitle)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(.white)
@@ -1509,13 +1598,60 @@ struct ContentView: View {
                     .toggleStyle(.switch)
                     .tint(engine.theme.accentMain)
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
             .background(cardBackground)
+
+            // Compact Whitelist Bypass Card (SNI fragmentation + Russian whitelist SNI cascade for cellular hotspot)
+            HStack(spacing: 12) {
+                featureIcon("antenna.radiowaves.left.and.right")
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 7) {
+                        Text(l.whitelistTitle)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.white)
+                        if engine.whitelistBypass && engine.state == .connected && !engine.activeTunnelSni.isEmpty {
+                            Text(engine.activeTunnelSni)
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundColor(engine.theme.accentLight)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(engine.theme.accentMain.opacity(0.20)))
+                        }
+                    }
+                    Text(l.whitelistDesc)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(engine.whitelistBypass ? engine.theme.accentLight.opacity(0.88) : .white.opacity(0.55))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Toggle("", isOn: $engine.whitelistBypass)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(engine.theme.accentMain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(
+                RoundedRectangle(cornerRadius: 22)
+                    .fill(engine.whitelistBypass
+                          ? engine.theme.accentDark.opacity(0.24)
+                          : Color(red: 0.058, green: 0.078, blue: 0.068).opacity(0.88))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 22)
+                            .strokeBorder(
+                                engine.whitelistBypass
+                                ? engine.theme.accentLight.opacity(0.45)
+                                : Color.white.opacity(0.09),
+                                lineWidth: 1
+                            )
+                    )
+            )
 
             // Featured Custom Residential SOCKS5 Proxy over VPN Card
             HStack(spacing: 12) {
                 featureIcon("network.badge.shield.half.filled")
-                VStack(alignment: .leading, spacing: 2.5) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 7) {
                         Text(l.proxyTitle)
                             .font(.system(size: 13.5, weight: .semibold))
@@ -1568,7 +1704,8 @@ struct ContentView: View {
                 .toggleStyle(.switch)
                 .tint(engine.theme.accentMain)
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
             .background(
                 RoundedRectangle(cornerRadius: 22)
                     .fill(engine.customProxyEnabled && engine.hasValidCustomProxy
@@ -1586,7 +1723,7 @@ struct ContentView: View {
             )
 
             // 2x2 Real Engine-Wired Controls (with live status tags)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                 featureCard(
                     icon: "macbook.and.iphone",
                     title: l.tunModeTitle,
@@ -1998,7 +2135,7 @@ struct ContentView: View {
     }
 
     private func featureCard(icon: String, title: String, desc: String, badge: String?, isOn: Binding<Bool>) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 featureIcon(icon)
                 if let badge {
@@ -2024,12 +2161,13 @@ struct ContentView: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground)
     }
 
-    // MARK: - Tab 4: Settings (Language, Themes, Origin Region, Access Key)
+    // MARK: - Tab 5: Settings (Language, Themes, Access Key, Shortcuts - region auto-detected by IP in background)
     private var settingsStage: some View {
         let l = engine.l10n
         return VStack(alignment: .leading, spacing: 14) {
@@ -2039,7 +2177,7 @@ struct ContentView: View {
                 .padding(.top, 36)
 
             HStack(alignment: .top, spacing: 16) {
-                // Left column: Language + Color Theme + Auto-start
+                // Left column: Language + Color Theme
                 VStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(l.languageLabel)
@@ -2114,58 +2252,11 @@ struct ContentView: View {
                     }
                     .padding(16)
                     .background(cardBackground)
-
-                    HStack(spacing: 12) {
-                        shortcutHint(keys: "⌘K", label: engine.language == .ru ? "Подключить" : "Connect")
-                        Spacer()
-                        shortcutHint(keys: "⌘1-5", label: engine.language == .ru ? "Вкладки" : "Tabs")
-                        Spacer()
-                        shortcutHint(keys: "⌘Q", label: engine.language == .ru ? "Выход" : "Quit")
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-                    .background(cardBackground)
                 }
                 .frame(maxWidth: .infinity)
 
-                // Right column: Origin Region (~250 km) + Access Key
+                // Right column: Access Key + Keyboard Shortcuts
                 VStack(spacing: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text(l.originLabel)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.60))
-                            Spacer()
-                            Button(l.autoDetectBtn) {
-                                engine.detectApproximateOrigin()
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(engine.theme.accentLight)
-                        }
-
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                            ForEach(OriginRegion.allCases) { reg in
-                                let active = (engine.originRegion == reg)
-                                Button {
-                                    withAnimation(.easeOut(duration: 0.16)) { engine.originRegion = reg }
-                                } label: {
-                                    Text(reg.title(engine.language))
-                                        .font(.system(size: 12.5, weight: active ? .semibold : .regular))
-                                        .foregroundColor(active ? .black : .white.opacity(0.82))
-                                        .frame(maxWidth: .infinity, minHeight: 36)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 10)
-                                                .fill(active ? engine.theme.accentLight : Color.white.opacity(0.06))
-                                        )
-                                }
-                                .buttonStyle(TactileScaleStyle())
-                            }
-                        }
-                    }
-                    .padding(16)
-                    .background(cardBackground)
-
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text(l.accessKeyLabel)
@@ -2239,9 +2330,25 @@ struct ContentView: View {
                     .padding(16)
                     .background(cardBackground)
 
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(l.shortcutsLabel)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.60))
+
+                        HStack(spacing: 12) {
+                            shortcutHint(keys: "⌘K", label: engine.language == .ru ? "Подключить" : "Connect")
+                            Spacer()
+                            shortcutHint(keys: "⌘1-5", label: engine.language == .ru ? "Вкладки" : "Tabs")
+                            Spacer()
+                            shortcutHint(keys: "⌘Q", label: engine.language == .ru ? "Выход" : "Quit")
+                        }
+                    }
+                    .padding(16)
+                    .background(cardBackground)
+
                     HStack {
                         Spacer()
-                        Text("Verge 1.3 · Kestrel v6")
+                        Text("Verge 1.4 · Kestrel v6")
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundColor(.white.opacity(0.32))
                     }

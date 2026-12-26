@@ -16,13 +16,30 @@
 </p>
 
 <p align="center">
+  <a href="#connect-your-own-server-3-minutes"><strong>3-Min Setup (verge://)</strong></a> &nbsp;·&nbsp;
   <a href="#highlights">Highlights</a> &nbsp;·&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#liquid-glass-themes">Themes &amp; DMG</a> &nbsp;·&nbsp;
-  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Build from Source</a> &nbsp;·&nbsp;
   <a href="#benchmarks--footprint">Benchmarks</a> &nbsp;·&nbsp;
   <a href="#documentation">Docs</a>
 </p>
+
+---
+
+## Connect Your Own Server (3 Minutes)
+
+No Xcode or client compilation needed — download the pre-built macOS `.dmg` and connect it to your own Ubuntu VPS with a single `verge://` link:
+
+1. **Deploy on any Ubuntu 22.04 / 24.04 VPS (TCP 443 open):**
+   ```bash
+   git clone https://github.com/orva-dev/verge-vpn.git && cd verge-vpn && sudo ./server/deploy.sh
+   ```
+   The script compiles `kestrel-proxy`, generates fresh X25519 + PSK keys, enables BBR, starts the systemd service, and prints a ready-to-paste **`verge://...`** access link.
+2. **Install Verge on macOS:** download **`Verge-v1.4.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases), drag **Verge** into **Applications**, and paste your **`verge://...`** link on the welcome screen.
+3. **Read the full guide:** [Self-Hosting Guide (`docs/SELF_HOSTING.md`)](docs/SELF_HOSTING.md) — includes Nginx HTTPS decoy setup and optional residential SOCKS5 chaining for AI services.
+
+> Want to preview the 120fps macOS UI first without a VPS? Grab **`Verge-Promo-v1.4.0-macOS-arm64.dmg`** from Releases and use demo key `VRG-DEMO-2026-KEY1`.
 
 ---
 
@@ -34,7 +51,8 @@
 | **TLS 1.3 Camouflage & Decoy** | TCP-443 wraps 1-RTT handshakes in valid TLS 1.3 `ClientHello`/`ServerHello` records with an $O(1)$ BLAKE2s `probe_tag`. Active probes and browsers are transparently proxied byte-for-byte to a real HTTPS decoy server. |
 | **0-RTT Pre-Warmed Pool** | `Kestrel v6` maintains pre-handshaked encrypted tunnels and piggybacks the app's first payload (`0xFD` Fast CONNECT) in a single encrypted record. |
 | **All-Apps L3 TUN + SNI Sniffing** | Routes every macOS/iOS app through `utun` (`hev-socks5-tunnel`) without FakeIP DNS poisoning; sniffs TLS SNI & HTTP `Host` in zero-allocation C99 for per-domain AdBlock, Smart Split Routing, and residential SOCKS5 chaining (`0xFC`). |
-| **Native Apple Clients** | Hardware-accelerated 120fps SwiftUI + AppKit macOS app (Menu Bar tray, Earth Route Arc, Radial Speed Gauge, Retina DMG installer) and iOS `NEPacketTunnelProvider` + Dynamic Island Live Activity tailored for the 50 MB Jetsam cap. |
+| **1-Click `verge://` Self-Hosting** | `server/deploy.sh` generates a Base64URL `verge://...` link with your VPS keys; paste it straight into `Verge.app` to connect without recompiling. |
+| **Native Apple Clients** | Hardware-accelerated 120fps SwiftUI + AppKit macOS app (Menu Bar tray, Atlantic & Eurasia Earth projections, Radial Speed Gauge, Retina DMG installer) and iOS `NEPacketTunnelProvider` + Dynamic Island Live Activity tailored for the 50 MB Jetsam cap. |
 | **OpenWrt Router Support** | Minimal big-endian `mips_24kc` `sabled` client paired with `dnsmasq-full` `nftset` policy routing (zero `geosite.dat` / `geoip.dat` bloat). |
 
 ---
@@ -102,8 +120,15 @@ Anyone can compile and test the full 120fps macOS UI immediately via **Verge Pro
 
 ```bash
 ./macos/build_apps.sh --promo-only
-./macos/create_dmg.sh "build/Verge Promo.app" "dist/Verge-Promo-macOS-arm64.dmg" "Verge Promo" "v1.3 · Demo"
-open "dist/Verge-Promo-macOS-arm64.dmg"
+./macos/create_dmg.sh "build/Verge Promo.app" "dist/Verge-Promo-v1.4.0-macOS-arm64.dmg" "Verge Promo" "v1.4 · Demo"
+open "dist/Verge-Promo-v1.4.0-macOS-arm64.dmg"
+```
+
+Or build the full open-source self-host client (`Verge.app` with `kestrel-proxy` bundled, zero hardcoded secrets):
+```bash
+./scripts/fetch_hev_tunnel.sh   # optional: enables All-Apps L3 TUN mode
+./macos/build_apps.sh --open-live
+./macos/create_dmg.sh "build/Verge.app" "dist/Verge-v1.4.0-macOS-arm64.dmg" "Verge" "v1.4"
 ```
 
 <details>
@@ -159,7 +184,7 @@ See [`openwrt/sabled.init`](openwrt/sabled.init) and [`openwrt/setup-routing.sh`
 
 | Metric | Measured / Target | Notes |
 | :--- | :--- | :--- |
-| **In-Place AEAD Throughput** | **`2.08 Gbps`** (`5.31 µs/pkt`) | ChaCha20-Poly1305 + BLAKE2s mask on 1380B frames (`make -C core test`, Apple Silicon `arm64`) |
+| **In-Place AEAD Throughput** | **`4.15 Gbps`** (`2.66 µs/pkt`) | ChaCha20-Poly1305 + BLAKE2s mask on 1380B frames (`make -C core test`, Apple Silicon `arm64`) |
 | **Wire Overhead** | **`26 B`** (UDP) / **`31 B`** (TCP-443) | Includes 5-byte TLS 1.3 `ApplicationData` record header on TCP |
 | **Runtime Dependencies (`core/`)** | **`0`** external libraries | Standard POSIX `libc` + `pthreads` only |
 | **iOS Extension Memory Profile** | **`<= 18 MB`** RSS target | `-DKESTREL_IOS_EMBEDDED`: 4-slot pool, 128 max conns, 64–96 KB stacks (50 MB Jetsam cap) |
@@ -189,7 +214,8 @@ Verge/
 
 | Document | Contents |
 | :--- | :--- |
-| [Protocol Specification](docs/PROTOCOL.md) | Wire layouts, 1-RTT X25519 Noise-style handshake, TLS 1.3 camouflage, and Kestrel v6 opcodes (`0xFD`, `0xFC`) |
+| [Self-Hosting Guide (`docs/SELF_HOSTING.md`)](docs/SELF_HOSTING.md) | 3-minute Ubuntu VPS deployment, `verge://` 1-click links, Nginx HTTPS decoy, and AI SOCKS5 chaining |
+| [Protocol Specification (`docs/PROTOCOL.md`)](docs/PROTOCOL.md) | Wire layouts, 1-RTT X25519 Noise-style handshake, TLS 1.3 camouflage, and Kestrel v6 opcodes (`0xFD`, `0xFC`) |
 | [Security Policy](docs/SECURITY.md) | Cryptographic model, active-probing & replay defenses, SSRF blocklist, and vulnerability disclosure |
 | [iOS Architecture Plan](docs/IOS_APP_PLAN.md) | In-process `libkestrel_ios.a` + `libhev-socks5-tunnel.a`, Jetsam memory budget, Dynamic Island & Widgets |
 | [CI/CD & Deploy Plan](docs/GITHUB_DEPLOY_PLAN.md) | Zero-leak policy, GitHub Actions pipeline, and release checklist |

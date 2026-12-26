@@ -4,6 +4,7 @@ CFLAGS  ?= -std=c99 -Wall -Wextra -Werror -O3 -fomit-frame-pointer
 LDFLAGS ?=
 
 SRCS_CORE    = src/sable_crypto.c src/sable_proto.c src/sable_cfg.c src/sable_tun.c
+HDRS_CORE    = src/sable_crypto.h src/sable_proto.h src/sable_cfg.h src/sable_tun.h
 SRCS_SABLED  = $(SRCS_CORE) src/main.c
 SRCS_KESTREL = $(SRCS_CORE) src/kestrel_proxy.c
 SRCS_TEST    = tests/test_sable.c src/sable_crypto.c src/sable_proto.c src/sable_cfg.c
@@ -14,13 +15,13 @@ all: host
 
 host: sabled kestrel-proxy
 
-sabled: $(SRCS_SABLED)
+sabled: $(SRCS_SABLED) $(HDRS_CORE)
 	$(CC) $(CFLAGS) -Isrc -o $@ $(SRCS_SABLED) $(LDFLAGS)
 
-kestrel-proxy: $(SRCS_KESTREL)
+kestrel-proxy: $(SRCS_KESTREL) $(HDRS_CORE)
 	$(CC) $(CFLAGS) -pthread -Isrc -o $@ $(SRCS_KESTREL) $(LDFLAGS)
 
-test: $(SRCS_TEST)
+test: $(SRCS_TEST) $(HDRS_CORE)
 	$(CC) -std=c99 -Wall -Wextra -Werror -O2 -Isrc -o test_sable $(SRCS_TEST)
 	./test_sable
 

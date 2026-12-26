@@ -13,7 +13,7 @@ guard args.count >= 3 else {
 
 let out1x    = args[1]
 let out2x    = args[2]
-let badgeTxt = args.count >= 4 && !args[3].isEmpty ? args[3] : "v1.3"
+let badgeTxt = args.count >= 4 && !args[3].isEmpty ? args[3] : "v1.4"
 let appTitle = args.count >= 5 && !args[4].isEmpty ? args[4] : "Verge"
 let lang     = (args.count >= 6 && args[5].lowercased() == "ru") ? "ru" : "en"
 
@@ -119,20 +119,19 @@ func render(scale: CGFloat, to path: String) {
         )
     }
 
-    // 4. Concentric orbital rings echoing the Verge Liquid Glass icon
-    ctx.saveGState()
-    let ringCenter = CGPoint(x: W * 0.5, y: 220)
-    for (radius, alpha) in [(168.0, 0.09), (235.0, 0.06), (305.0, 0.035)] as [(CGFloat, CGFloat)] {
-        ctx.setStrokeColor(cgColor(0.35, 0.92, 0.68, alpha))
-        ctx.setLineWidth(1.0)
-        ctx.strokeEllipse(in: CGRect(
-            x: ringCenter.x - radius,
-            y: ringCenter.y - radius,
-            width: radius * 2,
-            height: radius * 2
-        ))
+    // 4. Soft ambient pedestal halos (clean Liquid Glass look without concentric rings)
+    for glowCenter in [CGPoint(x: 174, y: 212), CGPoint(x: 486, y: 212)] {
+        if let pg = CGGradient(
+            colorsSpace: cs,
+            colors: [
+                cgColor(0.24, 0.88, 0.56, 0.10),
+                cgColor(0.0, 0.0, 0.0, 0.0)
+            ] as CFArray,
+            locations: [0.0, 1.0]
+        ) {
+            ctx.drawRadialGradient(pg, startCenter: glowCenter, startRadius: 12, endCenter: glowCenter, endRadius: 125, options: [])
+        }
     }
-    ctx.restoreGState()
 
     // 5. Subtle atmospheric Earth horizon rim along the bottom (arch rises cleanly above footer text)
     ctx.saveGState()
