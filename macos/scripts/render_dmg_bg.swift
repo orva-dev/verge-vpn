@@ -3,11 +3,11 @@ import CoreGraphics
 import Foundation
 
 // Renders a crisp Retina (@1x + @2x) Finder DMG installer background for Verge.
-// Usage: render_dmg_bg <out_1x.png> <out_2x.png> [badge_text] [app_title]
+// Usage: render_dmg_bg <out_1x.png> <out_2x.png> [badge_text] [app_title] [en|ru]
 
 let args = CommandLine.arguments
 guard args.count >= 3 else {
-    fputs("Usage: render_dmg_bg <out_1x.png> <out_2x.png> [badge_text] [app_title]\n", stderr)
+    fputs("Usage: render_dmg_bg <out_1x.png> <out_2x.png> [badge_text] [app_title] [en|ru]\n", stderr)
     exit(1)
 }
 
@@ -15,6 +15,7 @@ let out1x    = args[1]
 let out2x    = args[2]
 let badgeTxt = args.count >= 4 && !args[3].isEmpty ? args[3] : "v1.3"
 let appTitle = args.count >= 5 && !args[4].isEmpty ? args[4] : "Verge"
+let lang     = (args.count >= 6 && args[5].lowercased() == "ru") ? "ru" : "en"
 
 let W: CGFloat = 660
 let H: CGFloat = 420
@@ -350,7 +351,9 @@ func render(scale: CGFloat, to path: String) {
         .font: subFont,
         .foregroundColor: NSColor(calibratedWhite: 1.0, alpha: 0.66)
     ]
-    let subText = "Drag \(appTitle) into Applications to install"
+    let subText = lang == "ru"
+        ? "Перетащите \(appTitle) в Applications для установки"
+        : "Drag \(appTitle) into Applications to install"
     let subStr = NSAttributedString(string: subText, attributes: subAttrs)
     let subSz = subStr.size()
     subStr.draw(at: NSPoint(x: (W - subSz.width) * 0.5, y: H - 92))

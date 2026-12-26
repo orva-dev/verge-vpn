@@ -5,11 +5,11 @@
 #   - Exact Finder window bounds (660x420), hidden toolbar/sidebar, and centered App + Applications icons
 #
 # Usage:
-#   ./macos/create_dmg.sh <path/to/App.app> <output.dmg> [Volume Name] [Badge Text]
+#   ./macos/create_dmg.sh <path/to/App.app> <output.dmg> [Volume Name] [Badge Text] [en|ru]
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-    echo "Usage: $0 <path/to/App.app> <output.dmg> [Volume Name] [Badge Text]" >&2
+    echo "Usage: $0 <path/to/App.app> <output.dmg> [Volume Name] [Badge Text] [en|ru]" >&2
     exit 1
 fi
 
@@ -20,6 +20,7 @@ APP_BASENAME="$(basename "$APP_PATH")"
 APP_TITLE="${APP_BASENAME%.app}"
 VOL_NAME="${3:-$APP_TITLE}"
 BADGE_TEXT="${4:-v1.3}"
+DMG_LANG="${5:-en}"
 
 if [ ! -d "$APP_PATH" ]; then
     echo "Error: app bundle not found at $APP_PATH" >&2
@@ -45,7 +46,7 @@ trap cleanup EXIT
 echo "==> [1/4] Rendering Retina DMG background (${VOL_NAME} / ${BADGE_TEXT})"
 RENDERER="$WORK_DIR/render_dmg_bg"
 swiftc -O "$ROOT/macos/scripts/render_dmg_bg.swift" -framework AppKit -framework CoreGraphics -o "$RENDERER"
-"$RENDERER" "$WORK_DIR/bg_1x.png" "$WORK_DIR/bg_2x.png" "$BADGE_TEXT" "$APP_TITLE"
+"$RENDERER" "$WORK_DIR/bg_1x.png" "$WORK_DIR/bg_2x.png" "$BADGE_TEXT" "$APP_TITLE" "$DMG_LANG"
 
 mkdir -p "$STAGE_DIR/.background"
 if command -v tiffutil >/dev/null 2>&1; then

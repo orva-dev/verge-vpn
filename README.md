@@ -3,11 +3,11 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-29B368?style=for-the-badge" alt="Apache-2.0 License" /></a>
+  <a href="README.md"><img src="https://img.shields.io/badge/Language-English-29B368?style=for-the-badge" alt="English" /></a>
+  <a href="README.ru.md"><img src="https://img.shields.io/badge/Язык-Русский-1C2824?style=for-the-badge" alt="Русская версия" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-2589F5?style=for-the-badge" alt="Apache-2.0 License" /></a>
   <a href="https://github.com/orva-dev/verge-vpn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/orva-dev/verge-vpn/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
-  <a href="https://github.com/orva-dev/verge-vpn/releases"><img src="https://img.shields.io/github/v/release/orva-dev/verge-vpn?style=for-the-badge&color=2589F5" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Core-Pure_C99_(0_Deps)-111916?style=for-the-badge" alt="Pure C99" />
-  <img src="https://img.shields.io/badge/Platforms-macOS_%7C_iOS_%7C_Linux_%7C_OpenWrt-111916?style=for-the-badge" alt="Platforms" />
+  <a href="https://github.com/orva-dev/verge-vpn/releases"><img src="https://img.shields.io/github/v/release/orva-dev/verge-vpn?style=for-the-badge&color=E09B24" alt="Latest Release" /></a>
 </p>
 
 <p align="center">

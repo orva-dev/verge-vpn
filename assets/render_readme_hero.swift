@@ -2,12 +2,13 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-// Generates a crisp flagship hero banner for README.md (1600x520 PNG)
+// Generates a crisp flagship hero banner for README.md / README.ru.md (1600x520 PNG)
 // showcasing Verge's 3 Liquid Glass icons (Cobalt, Emerald, Amber), orbital glow, and typography.
+// Usage: render_readme_hero <emerald.png> <cobalt.png> <amber.png> <out.png> [en|ru]
 
 let args = CommandLine.arguments
 guard args.count >= 5 else {
-    fputs("Usage: render_readme_hero <emerald.png> <cobalt.png> <amber.png> <out.png>\n", stderr)
+    fputs("Usage: render_readme_hero <emerald.png> <cobalt.png> <amber.png> <out.png> [en|ru]\n", stderr)
     exit(1)
 }
 
@@ -15,6 +16,7 @@ let emeraldPath = args[1]
 let cobaltPath  = args[2]
 let amberPath   = args[3]
 let outPath     = args[4]
+let lang        = (args.count >= 6 && args[5].lowercased() == "ru") ? "ru" : "en"
 
 let W: CGFloat = 1600
 let H: CGFloat = 520
@@ -161,21 +163,29 @@ NSAttributedString(string: "Verge", attributes: titleAttrs)
 
 // Subtitle
 let subAttrs: [NSAttributedString.Key: Any] = [
-    .font: NSFont.systemFont(ofSize: 24, weight: .medium),
-    .foregroundColor: NSColor(calibratedWhite: 1.0, alpha: 0.76)
+    .font: NSFont.systemFont(ofSize: lang == "ru" ? 23 : 24, weight: .medium),
+    .foregroundColor: NSColor(calibratedWhite: 1.0, alpha: 0.78)
 ]
-NSAttributedString(string: "Zero-dependency C99 encrypted tunnel stack", attributes: subAttrs)
+let subLine1 = lang == "ru"
+    ? "Шифрованный C99-туннель без внешних зависимостей"
+    : "Zero-dependency C99 encrypted tunnel stack"
+NSAttributedString(string: subLine1, attributes: subAttrs)
     .draw(at: NSPoint(x: leftX, y: 218))
 
 let sub2Attrs: [NSAttributedString.Key: Any] = [
-    .font: NSFont.systemFont(ofSize: 20, weight: .regular),
-    .foregroundColor: NSColor(calibratedWhite: 1.0, alpha: 0.52)
+    .font: NSFont.systemFont(ofSize: 19.5, weight: .regular),
+    .foregroundColor: NSColor(calibratedWhite: 1.0, alpha: 0.54)
 ]
-NSAttributedString(string: "SABLE v1 · Kestrel v6 · Native macOS & iOS · OpenWrt", attributes: sub2Attrs)
+let subLine2 = lang == "ru"
+    ? "SABLE v1 · Kestrel v6 · Нативные macOS и iOS · OpenWrt"
+    : "SABLE v1 · Kestrel v6 · Native macOS & iOS · OpenWrt"
+NSAttributedString(string: subLine2, attributes: sub2Attrs)
     .draw(at: NSPoint(x: leftX, y: 182))
 
 // Bottom 3 spec chips
-let chips = ["2.08 Gbps AEAD", "TLS 1.3 Camouflage", "0 External Deps"]
+let chips = lang == "ru"
+    ? ["2.08 Гбит/с AEAD", "Маскировка TLS 1.3", "0 зависимостей"]
+    : ["2.08 Gbps AEAD", "TLS 1.3 Camouflage", "0 External Deps"]
 var chipX = leftX
 for chip in chips {
     let cAttrs: [NSAttributedString.Key: Any] = [
