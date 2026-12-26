@@ -1,0 +1,36 @@
+# Secrets & local runtime configs (never commit)
+secrets/*.env
+!secrets/*.env.example
+**/live_config.json
+**/custom_proxy.conf
+**/routes.conf
+!**/routes.conf.example
+**/server.env
+*.p12
+*.mobileprovision
+
+# Build artifacts & compiled binaries
+build/
+dist/
+*.app/
+*.dmg
+*.ipa
+*.dSYM/
+*.xcframework/
+core/kestrel-proxy
+core/kestrel-proxy-*
+core/sabled
+core/sabled-*
+core/test_sable
+core/test_sable_san
+macos/Resources/hev-socks5-tunnel
+ios-app/Frameworks/
+ios-app/third_party/
+ios-app/build/
+
+# OS & toolchain
+.DS_Store
+.swiftpm/
+DerivedData/
+*.o
+*.a

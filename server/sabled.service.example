@@ -1,0 +1,18 @@
+# /etc/systemd/system/sabled.service (Ubuntu 24.04 LTS x86_64)
+[Unit]
+Description=SABLE v1 Encrypted Tunnel Server
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sabled server /etc/sable/server.conf
+Restart=always
+RestartSec=2
+LimitNOFILE=4096
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+# /etc/kestrel/routes.conf — Server-side selective egress routing template
+# Copy to /etc/kestrel/routes.conf (chmod 600) and replace placeholders with real credentials.
+# Never commit real credentials or proxy IPs to Git.
+
+# 1. Server-side ad & tracker blocklist
+file block /etc/kestrel/adblock.list
+
+# 2. Optional residential US ISP SOCKS5 upstream for AI & anti-bot-sensitive services
+# Syntax: upstream <name> socks5 <host> <port> [user] [pass]
+# upstream us_isp socks5 203.0.113.42 50101 USER PASS
+# file us_isp /etc/kestrel/us_isp.list
+
+# 3. Optional EU (Netherlands) SOCKS5 upstream for regional media routing
+# upstream nl_tiktok socks5 198.51.100.25 1080 USER PASS
+# file nl_tiktok /etc/kestrel/nl_tiktok.list

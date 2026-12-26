@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="glassShine" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="42%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- Top liquid glass specular bevel -->
+  <path d="M 224 24 H 800 C 910 24 1000 114 1000 224 V 440 C 740 340 320 340 24 460 V 224 C 24 114 114 24 224 24 Z"
+        fill="url(#glassShine)"/>
+  <rect x="18" y="18" width="988" height="988" rx="212" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="6"/>
+</svg>

@@ -1,0 +1,50 @@
+# Example Nginx decoy backend for Verge Kestrel v6 active-probing defense.
+#
+# Architecture:
+#   Internet :443 -> kestrel-proxy (O(1) BLAKE2s probe_tag check on TLS ClientHello)
+#     - Valid Verge client -> encrypted Verge v1 / SABLE v1 stream
+#     - Active probe / browser / wrong PSK -> transparently proxied to 127.0.0.1:8443 (this nginx)
+#
+# Place inside /etc/nginx/sites-available/verge-decoy and symlink to sites-enabled.
+# Obtain a real TLS certificate (e.g. Let's Encrypt / certbot) for your decoy domain.
+
+server {
+    listen 127.0.0.1:8443 ssl http2;
+    server_name example.com www.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+    ssl_prefer_server_ciphers off;
+
+    root /var/www/html;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+
+# Optional: if nginx owns public port 443 and multiplexes by SNI (ngx_stream_ssl_preread_module):
+# Include Russian Mobile Whitelist SNIs (Miranda-Media / RF TSPU mobile whitelist bypass)
+# so Verge iOS/macOS automatically switches from dl.google.com (Wi-Fi) to max.ru / vk.com / yandex.ru (Mobile)!
+# stream {
+#     map $ssl_preread_server_name $backend_443 {
+#         dl.google.com      127.0.0.1:10443;  # Verge Wi-Fi primary SNI
+#         max.ru             127.0.0.1:10443;  # Mobile Whitelist Bypass (RF / Miranda)
+#         vk.com             127.0.0.1:10443;
+#         yandex.ru          127.0.0.1:10443;
+#         miranda-media.ru   127.0.0.1:10443;
+#         ozon.ru            127.0.0.1:10443;
+#         gosuslugi.ru       127.0.0.1:10443;
+#         sberbank.ru        127.0.0.1:10443;
+#         rutube.ru          127.0.0.1:10443;
+#         default            127.0.0.1:8443;   # local HTTPS website
+#     }
+#     server {
+#         listen 443 reuseport;
+#         ssl_preread on;
+#         proxy_pass $backend_443;
+#     }
+# }

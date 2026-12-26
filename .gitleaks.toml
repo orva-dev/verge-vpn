@@ -1,0 +1,10 @@
+title = "Verge Gitleaks Config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow official public RFC 7693 / RFC 8439 / RFC 7748 test vectors in unit tests"
+paths = [
+    '''^core/tests/test_sable\.c$'''
+]

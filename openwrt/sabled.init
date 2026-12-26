@@ -1,0 +1,34 @@
+#!/bin/sh /etc/rc.common
+# /etc/init.d/sabled — OpenWrt procd init script for SABLE client
+# Enable: chmod +x /etc/init.d/sabled && /etc/init.d/sabled enable && /etc/init.d/sabled start
+
+START=95
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/sbin/sabled
+CONF=/etc/sable/client.conf
+
+start_service() {
+    [ -f "$CONF" ] || return 1
+
+    procd_open_instance sable_client
+    procd_set_param command "$PROG" client "$CONF"
+    procd_set_param file "$CONF"
+    procd_set_param respawn 3600 5 0
+    procd_set_param stdout 0
+    procd_set_param stderr 1
+    procd_set_param nice -5
+    # Cap virtual memory safety rail on 128MB RAM router (16MB soft/hard)
+    procd_set_param limits as="16777216 16777216"
+    procd_close_instance
+}
+
+reload_service() {
+    # SIGHUP asks client in 'auto' mode to re-probe UDP if currently on TCP
+    procd_send_signal sabled sable_client HUP
+}
+
+service_triggers() {
+    procd_add_reload_trigger "network"
+}

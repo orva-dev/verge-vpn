@@ -1,0 +1,21 @@
+# /etc/sable/server.conf (Ubuntu 24.04 VPS)
+tun_dev         = sable0
+tun_ip          = 10.77.0.1/24
+mtu             = 1380
+
+psk             = 0000000000000000000000000000000000000000000000000000000000000000
+private_key     = cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+
+listen_ip       = 0.0.0.0
+listen_udp_port = 443
+listen_tcp_port = 443
+
+# Real nginx/caddy HTTPS site listening locally (handles active probes & browsers)
+decoy_host      = 127.0.0.1
+decoy_port      = 8443
+
+obfs_mode       = quic_hint
+pad_small       = 16
+
+# Allowed peers: <client_public_key_hex>,<tunnel_ipv4>
+peer            = dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd,10.77.0.2

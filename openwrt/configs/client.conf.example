@@ -1,0 +1,19 @@
+# /etc/sable/client.conf (~420 bytes, zero geoip/geosite bloat)
+tun_dev         = sable0
+tun_ip          = 10.77.0.2/24
+mtu             = 1380
+
+# Generate on both sides with: sabled keygen
+psk             = 0000000000000000000000000000000000000000000000000000000000000000
+private_key     = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+server_pub      = bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+server_host     = 203.0.113.10
+server_udp_port = 443
+server_tcp_port = 443
+
+# auto = start UDP, auto-fallback to TCP-443 (TLS 1.3) if UDP is dropped/shaped
+transport       = auto
+decoy_sni       = cdn.example.com
+obfs_mode       = quic_hint
+pad_small       = 16

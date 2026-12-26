@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="horizonGlow" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#38D39F" stop-opacity="0"/>
+      <stop offset="30%" stop-color="#48E5B2" stop-opacity="0.75"/>
+      <stop offset="50%" stop-color="#B8FFE6" stop-opacity="1"/>
+      <stop offset="70%" stop-color="#48E5B2" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#38D39F" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="planetFill" cx="50%" cy="0%" r="80%">
+      <stop offset="0%" stop-color="#22A861" stop-opacity="0.38"/>
+      <stop offset="55%" stop-color="#0A2E1B" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#050807" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <!-- Planet horizon curve (place behind glass shield in Icon Composer) -->
+  <path d="M 80 790 Q 512 570 944 790 L 944 1024 L 80 1024 Z" fill="url(#planetFill)"/>
+  <path d="M 110 785 Q 512 580 914 785" fill="none" stroke="url(#horizonGlow)" stroke-width="10" stroke-linecap="round"/>
+</svg>
