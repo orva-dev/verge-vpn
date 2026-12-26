@@ -756,3 +756,192 @@ public struct LiveStatusDot: View {
         }
     }
 }
+
+/// Bespoke animated Liquid Glass Checkmark Seal for key activation screen (replaces full app icon)
+public struct AnimatedCheckmarkSeal: View {
+    public let theme: AppTheme
+    public let reduceMotion: Bool
+
+    @State private var circleScale: CGFloat = 0.72
+    @State private var checkProgress: CGFloat = 0.0
+    @State private var ringScale: CGFloat = 0.85
+    @State private var ringOpacity: Double = 0.75
+
+    public init(theme: AppTheme, reduceMotion: Bool) {
+        self.theme = theme
+        self.reduceMotion = reduceMotion
+    }
+
+    public var body: some View {
+        ZStack {
+            // Subtle expanding confirmation pulse ring
+            Circle()
+                .stroke(theme.accentLight.opacity(ringOpacity), lineWidth: 2)
+                .frame(width: 96, height: 96)
+                .scaleEffect(ringScale)
+
+            // Outer glass bezel
+            Circle()
+                .fill(theme.accentDark.opacity(0.28))
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [theme.accentLight.opacity(0.65), theme.accentMain.opacity(0.18)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.5
+                        )
+                )
+                .frame(width: 96, height: 96)
+
+            // Inner gradient medallion
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [theme.accentLight, theme.accentDark],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
+                )
+                .frame(width: 76, height: 76)
+                .shadow(color: theme.accentMain.opacity(0.48), radius: 20, y: 6)
+
+            // Self-drawing crisp vector checkmark
+            CheckmarkVectorShape()
+                .trim(from: 0, to: checkProgress)
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round))
+                .frame(width: 34, height: 26)
+        }
+        .scaleEffect(circleScale)
+        .onAppear {
+            if reduceMotion {
+                circleScale = 1.0
+                checkProgress = 1.0
+                ringOpacity = 0.0
+            } else {
+                withAnimation(.spring(duration: 0.48, bounce: 0.25)) {
+                    circleScale = 1.0
+                }
+                withAnimation(.easeOut(duration: 0.42).delay(0.18)) {
+                    checkProgress = 1.0
+                }
+                withAnimation(.easeOut(duration: 0.95).delay(0.12)) {
+                    ringScale = 1.48
+                    ringOpacity = 0.0
+                }
+            }
+        }
+    }
+}
+
+private struct CheckmarkVectorShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX + rect.width * 0.06, y: rect.minY + rect.height * 0.54))
+        p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.38, y: rect.maxY - rect.height * 0.06))
+        p.addLine(to: CGPoint(x: rect.maxX - rect.width * 0.04, y: rect.minY + rect.height * 0.08))
+        return p
+    }
+}
+
+/// Signature 0.85s Apple-Keynote Launch Splash Reveal (clean glass V + glint -> fades into Home)
+public struct VergeLaunchSplashOverlay: View {
+    public let theme: AppTheme
+    public let reduceMotion: Bool
+    public let onFinished: () -> Void
+
+    @State private var logoScale: CGFloat = 0.82
+    @State private var logoOpacity: Double = 0.0
+    @State private var logoBlur: CGFloat = 8.0
+    @State private var wordmarkOpacity: Double = 0.0
+    @State private var shimmerTrigger: Int = 0
+    @State private var overlayOpacity: Double = 1.0
+
+    public init(theme: AppTheme, reduceMotion: Bool, onFinished: @escaping () -> Void) {
+        self.theme = theme
+        self.reduceMotion = reduceMotion
+        self.onFinished = onFinished
+    }
+
+    public var body: some View {
+        ZStack {
+            Color(red: 0.014, green: 0.018, blue: 0.016)
+                .ignoresSafeArea()
+
+            // Soft theme aura glow behind the V
+            RadialGradient(
+                colors: [theme.accentMain.opacity(0.24), theme.accentDark.opacity(0.06), .clear],
+                center: .center,
+                startRadius: 12,
+                endRadius: 210
+            )
+            .ignoresSafeArea()
+            .opacity(logoOpacity)
+
+            VStack(spacing: 18) {
+                ZStack {
+                    if let iconImg = EarthAssetCache.icon(for: theme) {
+                        Image(uiImage: iconImg)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 96, height: 96)
+                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            .overlay(
+                                SpecularSweepOverlay(trigger: shimmerTrigger, reduceMotion: reduceMotion)
+                                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            )
+                            .shadow(color: theme.accentMain.opacity(0.45), radius: 26, y: 8)
+                    } else {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.system(size: 52, weight: .semibold))
+                            .foregroundStyle(LinearGradient(colors: [theme.accentLight, theme.accentMain], startPoint: .top, endPoint: .bottom))
+                    }
+                }
+                .scaleEffect(logoScale)
+                .opacity(logoOpacity)
+                .blur(radius: logoBlur)
+
+                Text("VERGE")
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .tracking(6.0)
+                    .foregroundColor(.white.opacity(0.86))
+                    .opacity(wordmarkOpacity)
+            }
+        }
+        .opacity(overlayOpacity)
+        .allowsHitTesting(overlayOpacity > 0.1)
+        .onAppear {
+            if reduceMotion {
+                onFinished()
+                return
+            }
+            withAnimation(.spring(duration: 0.48, bounce: 0.15)) {
+                logoScale = 1.0
+                logoOpacity = 1.0
+                logoBlur = 0.0
+            }
+            withAnimation(.easeOut(duration: 0.34).delay(0.14)) {
+                wordmarkOpacity = 1.0
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                shimmerTrigger += 1
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.72) {
+                withAnimation(.easeInOut(duration: 0.30)) {
+                    logoScale = 1.06
+                    overlayOpacity = 0.0
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.05) {
+                onFinished()
+            }
+        }
+    }
+}
+

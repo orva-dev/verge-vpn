@@ -50,8 +50,12 @@ struct ContentView_iOS: View {
     @State private var onboardingEntered: Bool = false
     @State private var keyCopied: Bool = false
     @State private var keyRevealed: Bool = false
+    @State private var showLaunchSplash: Bool = true
+    @State private var isDraggingTabBar: Bool = false
+    @State private var tabDragNormalizedX: CGFloat? = nil
 
     @Namespace private var tabNS
+    @Namespace private var netModeNS
 
     private let obsidian = Color(red: 0.014, green: 0.018, blue: 0.016)
     private let cardFill = Color(red: 0.058, green: 0.078, blue: 0.068).opacity(0.90)
@@ -111,6 +115,14 @@ struct ContentView_iOS: View {
                 .zIndex(80)
                 .allowsHitTesting(false)
             }
+
+            // Signature launch reveal animation (0.85s clean glass V + glint)
+            if showLaunchSplash {
+                VergeLaunchSplashOverlay(theme: engine.theme, reduceMotion: reduceMotion) {
+                    showLaunchSplash = false
+                }
+                .zIndex(100)
+            }
         }
         .animation(.spring(duration: 0.35, bounce: 0), value: engine.isActivated)
         .animation(.spring(duration: 0.35, bounce: 0), value: engine.showCelebration)
@@ -136,7 +148,7 @@ struct ContentView_iOS: View {
         return activeTab == .home ? 0.0 : 0.84
     }
 
-    // MARK: - Portrait Earth Backdrop
+    // MARK: - Portrait Earth Backdrop (100% edge-to-edge, zero black strip under tab bar)
 
     private var earthBackdrop: some View {
         GeometryReader { geo in
@@ -145,27 +157,27 @@ struct ContentView_iOS: View {
                     Image(uiImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .frame(width: geo.size.width * 1.45, height: geo.size.height * 0.62)
-                        .position(x: geo.size.width * 0.5, y: geo.size.height * 0.84)
-                        .opacity(0.92)
+                        .frame(width: geo.size.width * 1.48, height: geo.size.height * 0.68)
+                        .position(x: geo.size.width * 0.5, y: geo.size.height * 0.87)
+                        .opacity(0.94)
                 }
 
                 // Top atmospheric fade so status header stays crystal-clear
                 LinearGradient(
-                    colors: [obsidian, obsidian.opacity(0.65), .clear],
+                    colors: [obsidian, obsidian.opacity(0.68), .clear],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: geo.size.height * 0.44)
+                .frame(height: geo.size.height * 0.45)
                 .frame(maxHeight: .infinity, alignment: .top)
 
-                // Bottom vignette behind floating tab bar & location card
+                // Ultra-soft translucent bottom depth glaze (never a hard black bar!)
                 LinearGradient(
-                    colors: [.clear, obsidian.opacity(0.75), obsidian],
+                    colors: [.clear, obsidian.opacity(0.32), obsidian.opacity(0.62)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 200)
+                .frame(height: 150)
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
@@ -181,7 +193,7 @@ struct ContentView_iOS: View {
         return ScrollView(showsIndicators: false) {
             VStack(spacing: 0) {
                 HStack {
-                    Text("v1.3.1")
+                    Text("v1.4.0")
                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                         .foregroundColor(.white.opacity(0.32))
                     Spacer()
@@ -366,14 +378,7 @@ struct ContentView_iOS: View {
             ConfettiBurstView(accent: engine.theme.accentMain, startDate: confettiStart)
 
             VStack(spacing: 18) {
-                if let iconImg = EarthAssetCache.icon(for: engine.theme) {
-                    Image(uiImage: iconImg)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 92, height: 92)
-                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        .shadow(color: engine.theme.accentMain.opacity(0.45), radius: 20, y: 6)
-                }
+                AnimatedCheckmarkSeal(theme: engine.theme, reduceMotion: reduceMotion)
 
                 Text(l.congratsTitle)
                     .font(.system(size: 30, weight: .bold, design: .rounded))
@@ -432,19 +437,9 @@ struct ContentView_iOS: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .animation(.spring(duration: 0.26, bounce: 0), value: activeTab)
 
-            // Bottom gradient shield so scroll content never clashes with floating tab bar
-            LinearGradient(
-                colors: [.clear, obsidian.opacity(0.82), obsidian],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 108)
-            .ignoresSafeArea(edges: .bottom)
-            .allowsHitTesting(false)
-
             floatingTabBar
                 .padding(.horizontal, 16)
-                .padding(.bottom, 8)
+                .padding(.bottom, 6)
         }
     }
 
@@ -467,10 +462,16 @@ struct ContentView_iOS: View {
                         .contentTransition(.opacity)
                 }
 
+                // Live Whitelist Bypass Status Pill (shows automatically on cellular or Mobile mode)
+                if engine.isMobileBypassEffective {
+                    whitelistBypassBanner
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
+
                 HStack(spacing: 8) {
                     if engine.state == .connected {
                         statusPill(
-                            icon: "iphone",
+                            icon: engine.detectedNetwork == .cellular ? "antenna.radiowaves.left.and.right" : "wifi",
                             text: engine.activeBindInterface.isEmpty
                                 ? l.badgeAllApps
                                 : "\(l.badgeAllApps) · \(interfacePrettyName(engine.activeBindInterface))",
@@ -492,36 +493,141 @@ struct ContentView_iOS: View {
                     }
                 }
             }
-            .padding(.top, 20)
+            .padding(.top, 16)
+            .animation(.spring(duration: 0.30, bounce: 0), value: engine.isMobileBypassEffective)
 
             // Tabular Timer when connected
             if engine.state == .connected {
                 Text(engine.formattedTimer)
-                    .font(.system(size: 38, weight: .bold, design: .rounded))
+                    .font(.system(size: 36, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .tracking(1.2)
                     .foregroundColor(.white)
                     .contentTransition(.numericText())
-                    .padding(.top, 12)
+                    .padding(.top, 10)
                     .transition(.opacity.combined(with: .offset(y: -6)))
             }
 
             // Upload | Download telemetry row
             speedTelemetryRow
-                .padding(.top, engine.state == .connected ? 12 : 24)
+                .padding(.top, engine.state == .connected ? 10 : 18)
 
-            Spacer(minLength: 20)
+            // Wi-Fi / Auto / Mobile Whitelist Bypass frosted glass switcher
+            networkModeSwitcher
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+
+            Spacer(minLength: 16)
 
             // Hero Concentric Connect Button
             heroConnectButton
 
-            Spacer(minLength: 24)
+            Spacer(minLength: 18)
 
             // Interactive Location Card above Tab Bar (opens detail sheet with Ping chart & RAM)
             locationHeroPill
                 .padding(.horizontal, 16)
                 .padding(.bottom, 84)
         }
+    }
+
+    private var whitelistBypassBanner: some View {
+        let l = engine.l10n
+        let text = engine.state == .connected ? l.whitelistActiveBanner : l.whitelistReadyBanner
+        let sniTag = (engine.state == .connected && !engine.activeTunnelSni.isEmpty) ? engine.activeTunnelSni : nil
+        return HStack(spacing: 6) {
+            Image(systemName: "shield.lefthalf.filled.badge.checkmark")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(engine.theme.accentLight)
+            Text(text)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(.white.opacity(0.92))
+                .lineLimit(1)
+                .minimumScaleFactor(0.84)
+            if let sniTag {
+                Text(sniTag)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(engine.theme.accentLight)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(engine.theme.accentMain.opacity(0.20)))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(
+            Capsule()
+                .fill(engine.theme.accentDark.opacity(0.32))
+                .overlay(Capsule().strokeBorder(engine.theme.accentLight.opacity(0.45), lineWidth: 1))
+        )
+        .padding(.horizontal, 16)
+    }
+
+    private var networkModeSwitcher: some View {
+        let l = engine.l10n
+        return HStack(spacing: 4) {
+            ForEach(NetworkTransportMode.allCases) { mode in
+                let isSelected = (engine.networkMode == mode)
+                let isAutoHighlighted = (mode == .auto && engine.networkMode == .auto)
+                Button {
+                    if engine.networkMode != mode {
+                        engine.hapticSelection()
+                        withAnimation(.spring(duration: 0.28, bounce: 0.08)) {
+                            engine.networkMode = mode
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: mode.icon)
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(mode.title(engine.language))
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        if isAutoHighlighted {
+                            Text(engine.detectedNetwork == .cellular ? "5G" : "Wi-Fi")
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundColor(engine.theme.accentDark)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(engine.theme.accentLight.opacity(0.30)))
+                        }
+                    }
+                    .foregroundColor(isSelected ? Color(red: 0.05, green: 0.07, blue: 0.06) : .white.opacity(0.72))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(Color.white.opacity(0.95))
+                                .matchedGeometryEffect(id: "netModePill", in: netModeNS)
+                                .shadow(color: .black.opacity(0.20), radius: 6, y: 2)
+                        }
+                    }
+                }
+                .buttonStyle(TactileScaleStyle())
+            }
+        }
+        .padding(4)
+        .background(
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .environment(\.colorScheme, .dark)
+                .overlay(
+                    Capsule()
+                        .fill(Color(red: 0.05, green: 0.07, blue: 0.06).opacity(0.55))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            LinearGradient(colors: [Color.white.opacity(0.22), Color.white.opacity(0.05)],
+                                           startPoint: .top, endPoint: .bottom),
+                            lineWidth: 1
+                        )
+                )
+        )
+        .frame(maxWidth: 330)
+        .accessibilityLabel(l.mobileBypassFeatureTitle)
     }
 
     private func interfacePrettyName(_ raw: String) -> String {
@@ -930,18 +1036,9 @@ struct ContentView_iOS: View {
                     badge: nil,
                     isOn: $engine.cleanDns
                 )
-
-                // On-Demand Wi-Fi
-                featureToggleCard(
-                    icon: "wifi.circle.fill",
-                    title: l.onDemandTitle,
-                    desc: l.onDemandDesc,
-                    badge: nil,
-                    isOn: $engine.onDemandWiFi
-                )
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 108)
+            .padding(.bottom, 98)
         }
     }
 
@@ -1090,48 +1187,6 @@ struct ContentView_iOS: View {
                 .padding(16)
                 .background(cardBackground)
 
-                // Origin Region (~250 km)
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text(l.originLabel)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.60))
-                        Spacer()
-                        Button {
-                            engine.hapticSelection()
-                            engine.detectApproximateOrigin()
-                        } label: {
-                            Text(l.autoDetectBtn)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundColor(engine.theme.accentLight)
-                                .frame(minWidth: 44, minHeight: 32)
-                        }
-                    }
-
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                        ForEach(OriginRegion.allCases) { reg in
-                            let active = (engine.originRegion == reg)
-                            Button {
-                                engine.hapticSelection()
-                                withAnimation(.easeOut(duration: 0.16)) { engine.originRegion = reg }
-                            } label: {
-                                Text(reg.title(engine.language))
-                                    .font(.system(size: 13.5, weight: active ? .semibold : .regular))
-                                    .foregroundColor(active ? .black : .white.opacity(0.84))
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 44)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(active ? engine.theme.accentLight : Color.white.opacity(0.06))
-                                    )
-                            }
-                            .buttonStyle(TactileScaleStyle())
-                        }
-                    }
-                }
-                .padding(16)
-                .background(cardBackground)
-
                 // Access Key
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -1220,7 +1275,7 @@ struct ContentView_iOS: View {
 
                 HStack {
                     Spacer()
-                    Text("Verge 1.3.1 iOS · Kestrel v6")
+                    Text("Verge 1.4 iOS · Kestrel v6")
                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                         .foregroundColor(.white.opacity(0.36))
                     Spacer()
@@ -1228,53 +1283,127 @@ struct ContentView_iOS: View {
                 .padding(.top, 4)
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 108)
+            .padding(.bottom, 98)
         }
     }
 
-    // MARK: - Floating 4-Tab Pill Bar
+    // MARK: - Interactive Draggable Liquid Glass 4-Tab Pill Bar (Tap + Thumb Scrubbing!)
 
     private var floatingTabBar: some View {
         let l = engine.l10n
-        return HStack(spacing: 4) {
-            ForEach(IOSAppTab.allCases) { tab in
-                let isActive = (activeTab == tab)
-                Button {
-                    if activeTab != tab {
-                        engine.hapticSelection()
-                        withAnimation(.spring(duration: 0.28, bounce: 0)) {
-                            activeTab = tab
+        let tabs = IOSAppTab.allCases
+        let count = CGFloat(tabs.count)
+
+        return GeometryReader { geo in
+            let innerPad: CGFloat = 5
+            let innerW = max(1, geo.size.width - innerPad * 2)
+            let slotW = innerW / count
+            let activeIdx = CGFloat(activeTab.rawValue)
+            let lensCenterX: CGFloat = {
+                if let dragX = tabDragNormalizedX {
+                    let clamped = min(max(dragX, slotW * 0.5), innerW - slotW * 0.5)
+                    return innerPad + clamped
+                }
+                return innerPad + slotW * (activeIdx + 0.5)
+            }()
+
+            ZStack(alignment: .leading) {
+                // Translucent Liquid Glass pill body
+                Capsule()
+                    .fill(.ultraThinMaterial)
+                    .environment(\.colorScheme, .dark)
+                    .overlay(
+                        Capsule()
+                            .fill(Color(red: 0.055, green: 0.075, blue: 0.065).opacity(0.48))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.28), Color.white.opacity(0.06), Color.white.opacity(0.12)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1
+                            )
+                    )
+                    .shadow(color: .black.opacity(0.45), radius: 20, y: 8)
+
+                // Sliding Liquid Glass active lens (swells & tracks thumb live during drag!)
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(isDraggingTabBar ? 0.98 : 0.96), Color.white.opacity(0.86)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(0.80), lineWidth: 0.8)
+                    )
+                    .shadow(color: Color.white.opacity(isDraggingTabBar ? 0.25 : 0.10), radius: isDraggingTabBar ? 12 : 6, y: 2)
+                    .frame(width: slotW - 2, height: 50)
+                    .scaleEffect(isDraggingTabBar ? 1.05 : 1.0)
+                    .position(x: lensCenterX, y: geo.size.height * 0.5)
+                    .animation(.spring(duration: isDraggingTabBar ? 0.12 : 0.30, bounce: isDraggingTabBar ? 0 : 0.14), value: lensCenterX)
+                    .animation(.spring(duration: 0.22, bounce: 0.12), value: isDraggingTabBar)
+
+                // Tab icons & labels
+                HStack(spacing: 0) {
+                    ForEach(tabs) { tab in
+                        let isActive = (activeTab == tab)
+                        VStack(spacing: 3) {
+                            Image(systemName: isActive ? tab.activeIcon : tab.icon)
+                                .font(.system(size: 16, weight: isActive ? .semibold : .regular))
+                            Text(tab.title(l))
+                                .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
+                                .lineLimit(1)
                         }
-                    }
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: isActive ? tab.activeIcon : tab.icon)
-                            .font(.system(size: 16, weight: isActive ? .semibold : .regular))
-                        Text(tab.title(l))
-                            .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundColor(isActive ? Color(red: 0.05, green: 0.07, blue: 0.06) : .white.opacity(0.62))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .background {
-                        if isActive {
-                            Capsule()
-                                .fill(Color.white)
-                                .matchedGeometryEffect(id: "iosTabPill", in: tabNS)
-                        }
+                        .foregroundColor(isActive ? Color(red: 0.05, green: 0.07, blue: 0.06) : .white.opacity(0.68))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .contentShape(Rectangle())
                     }
                 }
-                .buttonStyle(TactileScaleStyle())
+                .padding(.horizontal, innerPad)
             }
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let xInInner = value.location.x - innerPad
+                        if abs(value.translation.width) > 4 {
+                            isDraggingTabBar = true
+                            tabDragNormalizedX = xInInner
+                        }
+                        let rawIdx = Int(floor(xInInner / slotW))
+                        let clampedIdx = min(max(rawIdx, 0), tabs.count - 1)
+                        if let target = IOSAppTab(rawValue: clampedIdx), target != activeTab {
+                            engine.hapticSelection()
+                            withAnimation(.spring(duration: 0.24, bounce: 0.08)) {
+                                activeTab = target
+                            }
+                        }
+                    }
+                    .onEnded { value in
+                        let xInInner = value.location.x - innerPad
+                        let rawIdx = Int(floor(xInInner / slotW))
+                        let clampedIdx = min(max(rawIdx, 0), tabs.count - 1)
+                        if let target = IOSAppTab(rawValue: clampedIdx), target != activeTab {
+                            engine.hapticSelection()
+                            withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+                                activeTab = target
+                            }
+                        }
+                        withAnimation(.spring(duration: 0.28, bounce: 0.14)) {
+                            isDraggingTabBar = false
+                            tabDragNormalizedX = nil
+                        }
+                    }
+            )
         }
-        .padding(5)
-        .background(
-            Capsule()
-                .fill(Color(red: 0.075, green: 0.098, blue: 0.086).opacity(0.95))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
-        )
-        .shadow(color: .black.opacity(0.55), radius: 18, y: 8)
+        .frame(height: 60)
     }
 
     // MARK: - Shared UI Helpers

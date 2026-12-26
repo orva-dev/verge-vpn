@@ -107,6 +107,39 @@ public struct StatusToast: Equatable, Identifiable, Sendable {
     }
 }
 
+public enum NetworkTransportMode: String, CaseIterable, Identifiable, Sendable {
+    case auto   = "auto"
+    case wifi   = "wifi"
+    case mobile = "mobile"
+
+    public var id: String { rawValue }
+
+    public func title(_ lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.auto,   .ru): return "Авто"
+        case (.auto,   .en): return "Auto"
+        case (.wifi,   .ru): return "Wi-Fi"
+        case (.wifi,   .en): return "Wi-Fi"
+        case (.mobile, .ru): return "Мобильный"
+        case (.mobile, .en): return "Cellular"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case (.auto):   return "sparkles"
+        case (.wifi):   return "wifi"
+        case (.mobile): return "antenna.radiowaves.left.and.right"
+        }
+    }
+}
+
+public enum DetectedNetworkKind: String, Equatable, Sendable {
+    case wifi     = "wifi"
+    case cellular = "cellular"
+    case other    = "other"
+}
+
 public enum OriginRegion: String, CaseIterable, Identifiable, Sendable {
     case crimea  = "crimea"
     case moscow  = "moscow"
@@ -131,14 +164,14 @@ public enum OriginRegion: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Normalized coordinates tuned for iPhone vertical globe composition
+    /// Calibrated normalized coordinates on portrait earth_geo.png backdrop
     public var mapPoint: CGPoint {
         switch self {
-        case .crimea:  return CGPoint(x: 0.84, y: 0.72)
-        case .moscow:  return CGPoint(x: 0.79, y: 0.62)
-        case .spb:     return CGPoint(x: 0.74, y: 0.58)
-        case .uk:      return CGPoint(x: 0.60, y: 0.64)
-        case .germany: return CGPoint(x: 0.69, y: 0.67)
+        case .crimea:  return CGPoint(x: 0.87, y: 0.77)
+        case .moscow:  return CGPoint(x: 0.82, y: 0.67)
+        case .spb:     return CGPoint(x: 0.76, y: 0.63)
+        case .uk:      return CGPoint(x: 0.62, y: 0.69)
+        case .germany: return CGPoint(x: 0.72, y: 0.71)
         }
     }
 }
@@ -213,9 +246,13 @@ public struct L10n: Sendable {
     public var tabFeatures: String       { t("Функции", "Features") }
     public var tabSettings: String       { t("Настройки", "Settings") }
 
-    // Badges
+    // Badges & Whitelist Bypass
     public var badgeAllApps: String      { t("Все приложения", "All Apps") }
-    public var badgeOnDemand: String     { t("Авто Wi-Fi", "Auto Wi-Fi") }
+    public var whitelistActiveBanner: String { t("Сейчас работает обход белых списков", "Whitelist bypass is active") }
+    public var whitelistReadyBanner: String  { t("Обход белых списков готов (мобильная сеть)", "Whitelist bypass ready (cellular)") }
+    public var wifiDirectBadge: String       { t("Режим Wi-Fi · максимальная скорость", "Wi-Fi mode · full speed") }
+    public var mobileBypassFeatureTitle: String { t("Обход белых списков (Миранда / РФ)", "Mobile Whitelist Bypass") }
+    public var mobileBypassFeatureDesc: String  { t("Фрагментация SNI, маскировка под max.ru / vk.com и DNS внутри туннеля для мобильной сети", "SNI fragmentation, Russian whitelist SNI masking, and in-tunnel DNS for cellular") }
 
     // Speed Test
     public var speedTitle: String        { t("Тест скорости", "Speed Test") }

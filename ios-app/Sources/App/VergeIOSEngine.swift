@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import NetworkExtension
+import Network
 import CryptoKit
 import Darwin
 #if canImport(ActivityKit)
@@ -104,6 +105,34 @@ final class VergeIOSEngine: ObservableObject {
     @Published var extensionMemoryMB: Double = 0.0
     @Published var activeBindInterface: String = ""
 
+    // Auto Wi-Fi / Cellular Detection & Mobile Whitelist Bypass (Miranda / RF TSPU)
+    @Published var networkMode: NetworkTransportMode = .auto {
+        didSet {
+            UserDefaults.standard.set(networkMode.rawValue, forKey: "verge_net_mode")
+            if isReady { pushRuntimeSettingsToTunnel() }
+        }
+    }
+    @Published var detectedNetwork: DetectedNetworkKind = .wifi
+    @Published var mobileBypassActiveInTunnel: Bool = false
+    @Published var activeTunnelSni: String = ""
+    @Published var mobileWhitelistSni: String = "max.ru" {
+        didSet {
+            UserDefaults.standard.set(mobileWhitelistSni, forKey: "verge_mobile_sni")
+            if isReady { pushRuntimeSettingsToTunnel() }
+        }
+    }
+
+    var isMobileBypassEffective: Bool {
+        if state == .connected {
+            return mobileBypassActiveInTunnel || networkMode == .mobile || (networkMode == .auto && detectedNetwork == .cellular)
+        }
+        switch networkMode {
+        case .mobile: return true
+        case .wifi:   return false
+        case .auto:   return detectedNetwork == .cellular
+        }
+    }
+
     // Real tunnel controls
     @Published var smartRouting: Bool = true {
         didSet {
@@ -120,12 +149,6 @@ final class VergeIOSEngine: ObservableObject {
     @Published var cleanDns: Bool = true {
         didSet {
             UserDefaults.standard.set(cleanDns, forKey: "verge_clean_dns")
-            if isReady { Task { await savePreferencesOnly() } }
-        }
-    }
-    @Published var onDemandWiFi: Bool = false {
-        didSet {
-            UserDefaults.standard.set(onDemandWiFi, forKey: "verge_ondemand_wifi")
             if isReady { Task { await savePreferencesOnly() } }
         }
     }
@@ -173,6 +196,8 @@ final class VergeIOSEngine: ObservableObject {
     private var liveKeys: LiveCryptoConfig?
     private var tunnelManager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
+    private var appPathMonitor: NWPathMonitor?
+    private let appPathQueue = DispatchQueue(label: "io.verge.kestrel.app-path", qos: .utility)
     private var telemetryTimer: Timer?
     private var autoPingTimer: Timer?
     private var toastTask: Task<Void, Never>?
@@ -231,8 +256,11 @@ final class VergeIOSEngine: ObservableObject {
         if ud.object(forKey: "verge_clean_dns") != nil {
             self.cleanDns = ud.bool(forKey: "verge_clean_dns")
         }
-        if ud.object(forKey: "verge_ondemand_wifi") != nil {
-            self.onDemandWiFi = ud.bool(forKey: "verge_ondemand_wifi")
+        if let rawMode = ud.string(forKey: "verge_net_mode"), let m = NetworkTransportMode(rawValue: rawMode) {
+            self.networkMode = m
+        }
+        if let savedSni = ud.string(forKey: "verge_mobile_sni"), !savedSni.isEmpty {
+            self.mobileWhitelistSni = savedSni
         }
 
         loadLiveKeys()
@@ -248,7 +276,7 @@ final class VergeIOSEngine: ObservableObject {
                 cityRu: "Нью-Йорк", cityEn: "New York",
                 ip: srvHost, port: srvPort, sni: srvSni,
                 code: .us, pingMs: 144, bars: 4,
-                mapPoint: CGPoint(x: 0.18, y: 0.72)
+                mapPoint: CGPoint(x: 0.14, y: 0.76)
             )
         ]
         self.pingHistory = [144]
@@ -265,6 +293,7 @@ final class VergeIOSEngine: ObservableObject {
         }
 
         isReady = true
+        startAppNetworkMonitor()
         observeVPNStatus()
         Task {
             await loadOrRefreshVPNManager()
@@ -527,8 +556,39 @@ final class VergeIOSEngine: ObservableObject {
             customProxyPass: customProxyPass.trimmingCharacters(in: .whitespacesAndNewlines),
             socksPort: VergeSharedConstants.defaultSocksPort,
             httpPort: VergeSharedConstants.defaultHttpPort,
-            mtu: VergeSharedConstants.defaultMTU
+            mtu: VergeSharedConstants.defaultMTU,
+            networkMode: networkMode.rawValue,
+            mobileWhitelistSni: mobileWhitelistSni
         )
+    }
+
+    private func startAppNetworkMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let kind: DetectedNetworkKind = {
+                if path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi) {
+                    return .cellular
+                }
+                if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) {
+                    return .wifi
+                }
+                if path.availableInterfaces.contains(where: { $0.type == .cellular }) &&
+                   !path.availableInterfaces.contains(where: { $0.type == .wifi }) {
+                    return .cellular
+                }
+                return .wifi
+            }()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.detectedNetwork != kind {
+                    withAnimation(.spring(duration: 0.28, bounce: 0)) {
+                        self.detectedNetwork = kind
+                    }
+                }
+            }
+        }
+        monitor.start(queue: appPathQueue)
+        self.appPathMonitor = monitor
     }
 
     private func configureManager(_ manager: NETunnelProviderManager, with cfg: VergeTunnelConfig) {
@@ -540,16 +600,8 @@ final class VergeIOSEngine: ObservableObject {
         manager.protocolConfiguration = proto
         manager.localizedDescription = "Verge"
         manager.isEnabled = true
-
-        if onDemandWiFi {
-            let rule = NEOnDemandRuleConnect()
-            rule.interfaceTypeMatch = .wiFi
-            manager.onDemandRules = [rule]
-            manager.isOnDemandEnabled = true
-        } else {
-            manager.onDemandRules = []
-            manager.isOnDemandEnabled = false
-        }
+        manager.onDemandRules = []
+        manager.isOnDemandEnabled = false
     }
 
     @discardableResult
@@ -675,7 +727,9 @@ final class VergeIOSEngine: ObservableObject {
             customProxyHost: customProxyHost.trimmingCharacters(in: .whitespacesAndNewlines),
             customProxyPort: Int(customProxyPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0,
             customProxyUser: customProxyUser.trimmingCharacters(in: .whitespacesAndNewlines),
-            customProxyPass: customProxyPass.trimmingCharacters(in: .whitespacesAndNewlines)
+            customProxyPass: customProxyPass.trimmingCharacters(in: .whitespacesAndNewlines),
+            networkMode: networkMode.rawValue,
+            mobileWhitelistSni: mobileWhitelistSni
         )
         guard let data = try? JSONEncoder().encode(req) else { return }
         try? session.sendProviderMessage(data) { _ in }
@@ -721,6 +775,13 @@ final class VergeIOSEngine: ObservableObject {
                 self.activeConnsCount = Int(st.activeConns)
                 self.activeBindInterface = st.bindInterface
                 self.extensionMemoryMB = Double(st.memoryFootprintBytes) / (1024.0 * 1024.0)
+                self.mobileBypassActiveInTunnel = st.mobileBypassActive
+                if !st.activeSni.isEmpty {
+                    self.activeTunnelSni = st.activeSni
+                }
+                if let net = DetectedNetworkKind(rawValue: st.detectedNetwork), net != .other {
+                    self.detectedNetwork = net
+                }
                 if st.connectedSince > 0 {
                     self.connectedDate = Date(timeIntervalSince1970: st.connectedSince)
                 }
