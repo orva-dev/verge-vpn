@@ -92,21 +92,6 @@ struct ContentView: View {
                 .animation(.easeOut(duration: 0.24), value: engine.isActivated)
                 .allowsHitTesting(false)
 
-            // Isolated 120fps Earth route arc on Home tab
-            if engine.isActivated && activeTab == .home {
-                EarthRouteArcView(
-                    originPoint: engine.originRegion.mapPoint(for: engine.activeGlobeProjection),
-                    destPoint: engine.selectedNode.mapPoint(for: engine.activeGlobeProjection),
-                    originLabel: "\(engine.l10n.originPrefix) · \(engine.originRegion.title(engine.language))",
-                    destLabel: engine.selectedNode.country(engine.language),
-                    state: engine.state,
-                    theme: engine.theme,
-                    reduceMotion: reduceMotion
-                )
-                .frame(width: winW, height: winH)
-                .transition(.opacity)
-            }
-
             // Route between Onboarding / Celebration / Main App
             if !engine.isActivated {
                 if engine.showCelebration {

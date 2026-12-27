@@ -9,26 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  build-linux:
-    name: Build Linux Server Binaries
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Build optimized kestrel-proxy & sabled (x86_64)
-        run: |
-          make -C core kestrel-proxy-linux-x86_64 ubuntu-x86_64
-          mkdir -p dist
-          cp core/kestrel-proxy-linux-x86_64 dist/
-          cp core/sabled-linux-x86_64 dist/
-
-      - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-binaries
-          path: dist/*
-
   build-macos:
     name: Build macOS DMG (arm64)
     runs-on: macos-15
@@ -36,14 +16,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build Verge.app (open self-host) and Verge Promo.app
+      - name: Build Verge.app
         env:
           VERGE_KEYS_FILE: /dev/null
         run: |
           chmod +x macos/build_apps.sh scripts/fetch_hev_tunnel.sh
           ./scripts/fetch_hev_tunnel.sh
           ./macos/build_apps.sh --open-live
-          ./macos/build_apps.sh --promo-only
           test -z "$(find build -name live_config.json -print -quit)"
 
       - name: Optional Developer ID Codesign
@@ -53,7 +32,9 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           if [ -z "${APPLE_DEV_ID_P12:-}" ] || [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            echo "No Developer ID certificate configured; skipping codesign."
+            echo "No Developer ID certificate configured; applying an ad-hoc signature."
+            codesign --force --deep --sign - "build/Verge.app"
+            codesign --verify --deep --strict "build/Verge.app"
             exit 0
           fi
           KEYCHAIN="$RUNNER_TEMP/verge-signing.keychain-db"
@@ -63,7 +44,7 @@ jobs:
           echo "$APPLE_DEV_ID_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security import "$RUNNER_TEMP/cert.p12" -P "${APPLE_DEV_ID_PASSWORD:-}" -A -t cert -f pkcs12 -k "$KEYCHAIN"
           security list-keychains -d user -s "$KEYCHAIN"
-          for app in "build/Verge.app" "build/Verge Promo.app"; do
+          for app in "build/Verge.app"; do
             if [ -d "$app" ]; then
               codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app"
             fi
@@ -89,10 +70,6 @@ jobs:
               xcrun stapler staple "$DMG_PATH"
             fi
           }
-          if [ -d "build/Verge Promo.app" ]; then
-            ./macos/create_dmg.sh "build/Verge Promo.app" "dist/Verge-Promo-macOS-arm64.dmg" "Verge Promo" "${TAG} · Demo"
-            notarize_dmg "dist/Verge-Promo-macOS-arm64.dmg"
-          fi
           if [ -d "build/Verge.app" ]; then
             ./macos/create_dmg.sh "build/Verge.app" "dist/Verge-macOS-arm64.dmg" "Verge" "${TAG}"
             notarize_dmg "dist/Verge-macOS-arm64.dmg"
@@ -109,7 +86,7 @@ jobs:
     permissions:
       contents: write
     name: Publish GitHub Release
-    needs: [ build-linux, build-macos ]
+    needs: [ build-macos ]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
@@ -118,14 +95,8 @@ jobs:
           path: release-files
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt
-        working-directory: release-files
-        run: |
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: release-files/*
+          files: release-files/*.dmg
