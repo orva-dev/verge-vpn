@@ -1,8 +1,8 @@
 # --- Stage 1: build Telegram Mini App ---
 FROM node:22-alpine AS webapp-builder
 WORKDIR /app/webapp
-COPY webapp/package.json ./
-RUN npm install
+COPY webapp/package.json webapp/package-lock.json ./
+RUN npm ci
 COPY webapp/ ./
 RUN npm run build
 

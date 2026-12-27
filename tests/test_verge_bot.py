@@ -41,7 +41,7 @@ def _sign_init_data(bot_token: str, user_dict: Dict[str, Any], auth_date: Option
 
 def test_init_data_validation_ok_and_invalid():
     token = "123456:TEST_BOT_TOKEN"
-    raw = _sign_init_data(token, {"id": 42, "first_name": "Ваня"})
+    raw = _sign_init_data(token, {"id": 42, "first_name": "Alex"})
     parsed = validate_init_data(raw, token)
     assert parsed["user"]["id"] == 42
 

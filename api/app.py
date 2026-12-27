@@ -98,7 +98,7 @@ def create_app(
             raw = authorization[4:].strip()
         if not raw:
             if cfg.allow_dev_auth:
-                return {"id": 100001, "username": "dev_user", "first_name": "Ваня"}
+                return {"id": 100001, "username": "dev_user", "first_name": "Alex"}
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Missing Telegram initData",

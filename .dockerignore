@@ -10,3 +10,17 @@ secrets
 *.mobileprovision
 *.p12
 СИМБИОЗ.md
+
+**/.env*
+**/*.pem
+**/*.key
+**/*.p8
+**/*.pfx
+**/*.ipa
+**/*.dmg
+**/*.sqlite*
+**/*.log
+**/live_config.json
+**/clients.conf
+**/reserved.conf
+docs/prompts

@@ -45,3 +45,27 @@ __pycache__/
 node_modules/
 core/verge-tun-daemon
 core/test_kestrel*
+
+# Keep credentials, personal builds and local working notes off GitHub.
+.env.*
+!.env.example
+/secrets/*
+!/secrets/*.env.example
+*.pem
+*.key
+*.p8
+*.pfx
+*.keystore
+*.provisionprofile
+*.sqlite*
+*.db-*
+*.log
+*.tfstate*
+*.xcarchive/
+*.ipa.zip
+*.app.zip
+*.dmg.zip
+*-key.txt
+**/clients.conf
+**/reserved.conf
+/docs/prompts/

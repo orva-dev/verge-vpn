@@ -19,7 +19,7 @@ Verge работает по принципу **«твой сервер - тво�
 Подключитесь к вашему серверу по SSH (`ssh root@YOUR_SERVER_IP`) и выполните:
 
 ```bash
-git clone https://github.com/orva-dev/verge-vpn.git
+git clone --branch v1.4.0 https://github.com/orva-dev/verge-vpn.git
 cd verge-vpn
 sudo ./server/deploy.sh
 ```

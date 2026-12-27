@@ -19,7 +19,7 @@ Verge follows a **your server, your keys, zero middlemen** model. You can deploy
 SSH into your server (`ssh root@YOUR_SERVER_IP`) and run:
 
 ```bash
-git clone https://github.com/orva-dev/verge-vpn.git
+git clone --branch v1.4.0 https://github.com/orva-dev/verge-vpn.git
 cd verge-vpn
 sudo ./server/deploy.sh
 ```
