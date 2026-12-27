@@ -1,0 +1,31 @@
+services:
+  api:
+    build: .
+    container_name: verge-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - verge_data:/data
+    environment:
+      DATABASE_URL: sqlite+aiosqlite:////data/verge_bot.db
+    command: ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  bot:
+    build: .
+    container_name: verge-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      - api
+    volumes:
+      - verge_data:/data
+    environment:
+      DATABASE_URL: sqlite+aiosqlite:////data/verge_bot.db
+    command: ["python", "-m", "bot.main"]
+
+volumes:
+  verge_data:

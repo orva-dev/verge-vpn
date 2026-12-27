@@ -1,0 +1,14 @@
+stream {
+    map $ssl_preread_server_name $verge_backend {
+        ${VERGE_SNI}   127.0.0.1:10443;
+        ${REALITY_SNI} 127.0.0.1:20443;
+        default        127.0.0.1:8443;
+    }
+    server {
+        listen 443;
+        ssl_preread on;
+        proxy_connect_timeout 5s;
+        proxy_timeout 15m;
+        proxy_pass $verge_backend;
+    }
+}

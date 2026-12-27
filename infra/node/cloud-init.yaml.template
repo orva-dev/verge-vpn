@@ -1,0 +1,23 @@
+#cloud-config
+write_files:
+  - path: /etc/verge-node.env
+    permissions: '0600'
+    content: |
+      NODE_ID=${NODE_ID}
+      REGION=${REGION}
+      CONTROL_IP=${CONTROL_IP}
+      SUB_DOMAIN=${SUB_DOMAIN}
+      REGISTER_TOKEN=${REGISTER_TOKEN}
+      VERGE_SNI=${VERGE_SNI}
+      REALITY_SNI=${REALITY_SNI}
+      XRAY_VERSION=${XRAY_VERSION}
+      XRAY_SHA256=${XRAY_SHA256}
+runcmd:
+  - |
+    set -eu
+    mkdir -p /opt/verge
+    cd /opt/verge
+    curl -fsSL --retry 4 ${BUNDLE_URL} -o node.tar.gz
+    echo "${BUNDLE_SHA256}  node.tar.gz" | sha256sum -c -
+    tar xzf node.tar.gz
+    bash infra/node/install-node.sh

@@ -1,0 +1,12 @@
+.git
+.env*
+secrets
+**/node_modules
+**/.venv
+**/__pycache__
+**/build
+**/dist
+*.db
+*.mobileprovision
+*.p12
+СИМБИОЗ.md

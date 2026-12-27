@@ -1,4 +1,6 @@
 # Secrets & local runtime configs (never commit)
+.env
+*.db
 secrets/*.env
 !secrets/*.env.example
 **/live_config.json
@@ -34,3 +36,12 @@ ios-app/build/
 DerivedData/
 *.o
 *.a
+
+# Local memory, dependencies and runtime
+СИМБИОЗ.md
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+core/verge-tun-daemon
+core/test_kestrel*
