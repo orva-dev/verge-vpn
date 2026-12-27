@@ -50,7 +50,7 @@ if [ ! -d "$ICON_DST/AppIcon.icon" ] && [ -d "$ICON_SRC/verge-emerald.icon" ]; t
     cp -R "$ICON_SRC/verge-amber.icon"   "$ICON_DST/AppIconAmber.icon"
 fi
 
-# Create minimal LaunchBackground color set so launch screen is pure obsidian (#040504)
+# Create minimal LaunchBackground color set matching VergePalette.canvas (#060708)
 LAUNCH_ASSETS="$BUILD_DIR/LaunchAssets.xcassets"
 rm -rf "$LAUNCH_ASSETS"
 mkdir -p "$LAUNCH_ASSETS/LaunchBackground.colorset"
@@ -63,7 +63,7 @@ cat > "$LAUNCH_ASSETS/LaunchBackground.colorset/Contents.json" << 'EOF'
     {
       "color": {
         "color-space": "srgb",
-        "components": { "alpha": "1.000", "blue": "0.016", "green": "0.018", "red": "0.014" }
+        "components": { "alpha": "1.000", "blue": "0.032", "green": "0.027", "red": "0.024" }
       },
       "idiom": "universal"
     }
@@ -94,6 +94,7 @@ xcrun actool \
     --app-icon AppIcon \
     --include-all-app-icons \
     --enable-on-demand-resources NO \
+    --optimization space \
     --development-region ru \
     --target-device iphone \
     --minimum-deployment-target 17.0 \
@@ -116,8 +117,8 @@ PY
 
 printf "APPL????" > "$APP_BUNDLE/PkgInfo"
 
-# Copy runtime resources into Verge.app
-for f in earth_geo.png adblock.list AppIcon_emerald.png AppIcon_cobalt.png AppIcon_amber.png; do
+# Copy runtime resources into Verge.app (earth_geo + earth_asia + clean Liquid Glass PNG previews)
+for f in earth_geo.png earth_asia.png AppIcon_emerald.png AppIcon_cobalt.png AppIcon_amber.png; do
     cp "$IOS_DIR/Resources/$f" "$APP_BUNDLE/$f"
 done
 
@@ -222,8 +223,10 @@ codesign --force --sign - --entitlements "$IOS_DIR/Config/VergeWidgets.entitleme
 codesign --force --sign - --entitlements "$IOS_DIR/Config/Verge.entitlements" "$APP_BUNDLE"
 
 # Package 1: Full IPA (VPN + Dynamic Island Live Activity + Widgets + Control Center)
-rm -f "$BUILD_DIR/Verge-iOS.ipa"
+APP_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$IOS_DIR/Config/App-Info.plist")"
+rm -f "$BUILD_DIR/Verge-iOS.ipa" "$BUILD_DIR/Verge-iOS-${APP_VER}.ipa"
 (cd "$STAGE_DIR" && zip -qr -9 "$BUILD_DIR/Verge-iOS.ipa" Payload)
+cp "$BUILD_DIR/Verge-iOS.ipa" "$BUILD_DIR/Verge-iOS-${APP_VER}.ipa"
 
 # Package 2: Single-Extension Simple IPA (VPN-only: Verge.app + VergePacketTunnel.appex)
 # Maximum compatibility for signers / certificates that only support 1 plugin extension.
@@ -237,11 +240,12 @@ xattr -cr "$SIMPLE_STAGE" 2>/dev/null || true
 codesign --force --sign - --entitlements "$IOS_DIR/Config/VergePacketTunnel.entitlements" "$SIMPLE_STAGE/Payload/Verge.app/PlugIns/VergePacketTunnel.appex"
 codesign --force --sign - --entitlements "$IOS_DIR/Config/Verge.entitlements" "$SIMPLE_STAGE/Payload/Verge.app"
 
-rm -f "$BUILD_DIR/Verge-iOS-Simple.ipa"
+rm -f "$BUILD_DIR/Verge-iOS-Simple.ipa" "$BUILD_DIR/Verge-iOS-Simple-${APP_VER}.ipa"
 (cd "$SIMPLE_STAGE" && zip -qr -9 "$BUILD_DIR/Verge-iOS-Simple.ipa" Payload)
+cp "$BUILD_DIR/Verge-iOS-Simple.ipa" "$BUILD_DIR/Verge-iOS-Simple-${APP_VER}.ipa"
 
 echo ""
 echo "=========================================================="
-echo "BUILT READY-TO-SIGN iOS IPAs:"
+echo "BUILT READY-TO-SIGN iOS IPAs (v${APP_VER}):"
 ls -lh "$BUILD_DIR/Verge-iOS.ipa" "$BUILD_DIR/Verge-iOS-Simple.ipa"
 echo "=========================================================="

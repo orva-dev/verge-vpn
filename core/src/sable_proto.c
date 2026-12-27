@@ -658,7 +658,7 @@ int sable_tls_wrap_client_hello(const uint8_t *raw_init, size_t raw_init_len,
      *   [0..3]   salt          -> ClientHello.random[0..3]
      *   [4..19]  probe_tag     -> ClientHello.random[4..19]
      *   [20..51] masked_ephem  -> ClientHello.session_id[0..31]
-     *   [52..]   enc_body+tag+pad -> TLS extension 0x0015 (padding, RFC 7685)
+     *   [52..]   enc_body+tag+pad -> final PSK identity
      */
     size_t tail_len = raw_init_len - 52;
     uint8_t rnd12[12], fake_ks[32];
@@ -702,20 +702,23 @@ int sable_tls_wrap_client_hello(const uint8_t *raw_init, size_t raw_init_len,
         0x08, 'h', 't', 't', 'p', '/', '1', '.', '1'
     };
 
-    size_t ext_sni_len = 4 + 2 + 1 + 2 + sni_len;
-    size_t ext_sv_len  = 4 + 5;                 /* supported_versions: 0x0304, 0x0303 */
-    size_t ext_sg_len  = 4 + 8;                 /* supported_groups: x25519, secp256r1, secp384r1 */
-    size_t ext_ks_len  = 4 + 2 + 2 + 2 + 32;    /* key_share: x25519 (32B) */
-    size_t ext_pad_len = 4 + tail_len;          /* RFC 7685 padding = SABLE enc_init */
-    size_t exts_total  = ext_sni_len + sizeof(ext_ems) + sizeof(ext_reneg) +
-                         ext_sg_len + sizeof(ext_ecpf) + sizeof(ext_ticket) +
-                         sizeof(alpn) + sizeof(ext_status) + sizeof(ext_sigalgs) +
-                         ext_sv_len + sizeof(ext_psk_modes) + ext_ks_len + ext_pad_len;
+    /* GREASE values are independent of the transmitted random. */
+    uint8_t entropy[56];
+    if (sable_random_bytes(entropy, sizeof entropy)) return -1;
+    uint16_t grease[4];
+    for (int i = 0; i < 4; i++)
+        grease[i] = (uint16_t)(((entropy[i] & 0xf0) | 10) * 257);
 
-    size_t hs_body_len = 2 + 32 + 1 + 32 + 2 + sizeof(ciphers) + 2 + 2 + exts_total;
-    size_t rec_len     = 4 + hs_body_len;
-    size_t total       = 5 + rec_len;
-    if (total > out_cap || rec_len > 16384) return -1;
+    size_t exts_total = 4 + 9 + sni_len + sizeof(ext_ems) + sizeof(ext_reneg) +
+                        14 + sizeof(ext_ecpf) + sizeof(ext_ticket) + sizeof(alpn) +
+                        sizeof(ext_status) + sizeof(ext_sigalgs) + 11 +
+                        sizeof(ext_psk_modes) + 42 + 47 + tail_len;
+    size_t base = 9 + 2 + 32 + 1 + 32 + 2 + 2 + sizeof(ciphers) + 2 + 2 + exts_total;
+    size_t padding = base <= 513 ? 517 - base : 0;
+    exts_total += padding;
+    size_t total = base + padding;
+    size_t rec_len = total - 5, hs_body_len = rec_len - 4;
+    if (total > out_cap || total > 1024) return -1;
 
     uint8_t *p = out;
     /* TLS Record Header: Handshake (0x16), Legacy TLS 1.0 (0x03 0x01) */
@@ -740,7 +743,8 @@ int sable_tls_wrap_client_hello(const uint8_t *raw_init, size_t raw_init_len,
     memcpy(p, raw_init + 20, 32); p += 32;
 
     /* Cipher Suites */
-    sable_store16_be(p, (uint16_t)sizeof(ciphers)); p += 2;
+    sable_store16_be(p, (uint16_t)(2 + sizeof(ciphers))); p += 2;
+    sable_store16_be(p, grease[0]); p += 2;
     memcpy(p, ciphers, sizeof(ciphers)); p += sizeof(ciphers);
 
     /* Compression Methods: 1 byte null */
@@ -749,6 +753,9 @@ int sable_tls_wrap_client_hello(const uint8_t *raw_init, size_t raw_init_len,
     /* Extensions total length */
     sable_store16_be(p, (uint16_t)exts_total); p += 2;
 
+    sable_store16_be(p, grease[1]); p += 2;
+    sable_store16_be(p, 0); p += 2;
+    uint8_t *extensions = p;
     /* Extension 0x0000: server_name (SNI) */
     sable_store16_be(p, 0x0000); p += 2;
     sable_store16_be(p, (uint16_t)(sni_len + 5)); p += 2;
@@ -762,8 +769,9 @@ int sable_tls_wrap_client_hello(const uint8_t *raw_init, size_t raw_init_len,
 
     /* Extension 0x000a: supported_groups */
     sable_store16_be(p, 0x000a); p += 2;
+    sable_store16_be(p, 10); p += 2;
     sable_store16_be(p, 8); p += 2;
-    sable_store16_be(p, 6); p += 2;
+    sable_store16_be(p, grease[2]); p += 2;
     sable_store16_be(p, 0x001d); p += 2; /* x25519 */
     sable_store16_be(p, 0x0017); p += 2; /* secp256r1 */
     sable_store16_be(p, 0x0018); p += 2; /* secp384r1 */
@@ -776,8 +784,9 @@ int sable_tls_wrap_client_hello(const uint8_t *raw_init, size_t raw_init_len,
 
     /* Extension 0x002b: supported_versions (TLS 1.3 + 1.2) */
     sable_store16_be(p, 0x002b); p += 2;
-    sable_store16_be(p, 5); p += 2;
-    *p++ = 4; *p++ = 0x03; *p++ = 0x04; *p++ = 0x03; *p++ = 0x03;
+    sable_store16_be(p, 7); p += 2;
+    *p++ = 6;
+    sable_store16_be(p, grease[3]); p += 2; *p++ = 0x03; *p++ = 0x04; *p++ = 0x03; *p++ = 0x03;
 
     memcpy(p, ext_psk_modes, sizeof(ext_psk_modes)); p += sizeof(ext_psk_modes);
 
@@ -789,11 +798,37 @@ int sable_tls_wrap_client_hello(const uint8_t *raw_init, size_t raw_init_len,
     sable_store16_be(p, 32); p += 2;
     memcpy(p, fake_ks, 32); p += 32;
 
-    /* Extension 0x0015: padding (carries SABLE encrypted INIT body + tag + pad) */
-    sable_store16_be(p, 0x0015); p += 2;
+    /* Shuffle complete extensions, keeping GREASE first and PSK last. */
+    uint8_t copy[1024];
+    size_t n = (size_t)(p - extensions), offsets[16], count = 0;
+    memcpy(copy, extensions, n);
+    for (size_t i = 0; i < n; i += 4 + sable_load16_be(copy + i + 2)) {
+        if (count == 16) return -1;
+        offsets[count++] = i;
+    }
+    p = extensions;
+    while (count) {
+        size_t j = entropy[3 + count] % count;
+        uint8_t *ext = copy + offsets[j];
+        size_t len = 4 + sable_load16_be(ext + 2);
+        memcpy(p, ext, len); p += len;
+        offsets[j] = offsets[--count];
+    }
+    if (padding) {
+        sable_store16_be(p, 0x15); p += 2;
+        sable_store16_be(p, (uint16_t)(padding - 4)); p += 2;
+        memset(p, 0, padding - 4); p += padding - 4;
+    }
+    sable_store16_be(p, 0x29); p += 2;
+    sable_store16_be(p, (uint16_t)(43 + tail_len)); p += 2;
+    sable_store16_be(p, (uint16_t)(6 + tail_len)); p += 2;
     sable_store16_be(p, (uint16_t)tail_len); p += 2;
     memcpy(p, raw_init + 52, tail_len); p += tail_len;
-
+    memcpy(p, entropy + 20, 4); p += 4;
+    sable_store16_be(p, 33); p += 2;
+    *p++ = 32;
+    memcpy(p, entropy + 24, 32); p += 32;
+    if (p != out + total) return -1;
     return (int)(p - out);
 }
 
@@ -834,10 +869,10 @@ int sable_tls_inspect_client_hello(const uint8_t psk[32],
     if (off + cm_len + 2 > rec_len) return SABLE_TCP_DECOY;
     off += cm_len;
 
-    /* Walk extensions looking for 0x0015 */
+    /* Walk extensions looking for the final ticket */
     uint16_t exts_len = sable_load16_be(hs + off);
     off += 2;
-    if (off + exts_len > rec_len) return SABLE_TCP_DECOY;
+    if (off + exts_len != rec_len) return SABLE_TCP_DECOY;
     size_t exts_end = off + exts_len;
 
     const uint8_t *tail = NULL;
@@ -848,8 +883,16 @@ int sable_tls_inspect_client_hello(const uint8_t psk[32],
         off += 4;
         if (off + elen > exts_end) return SABLE_TCP_DECOY;
         if (etype == 0x0015) {
-            tail = hs + off;
-            tail_len = elen;
+            for (size_t i = 0; i < elen; i++)
+                if (hs[off+i]) return SABLE_TCP_DECOY;
+        } else if (etype == 0x29) {
+            if (elen < 43 || off + elen != exts_end) return SABLE_TCP_DECOY;
+            tail_len = elen - 43;
+            tail = hs + off + 4;
+            if (sable_load16_be(hs + off) != tail_len + 6 ||
+                sable_load16_be(hs + off + 2) != tail_len ||
+                sable_load16_be(tail + tail_len + 4) != 33 ||
+                tail[tail_len + 6] != 32) return SABLE_TCP_DECOY;
         }
         off += elen;
     }
@@ -874,6 +917,12 @@ int sable_tls_inspect_client_hello(const uint8_t psk[32],
     return SABLE_TCP_IS_SABLE;
 }
 
+/* RESP salt is random and covered by the probe tag. It selects the
+ * complete size of the following record, including its five-byte header. */
+static size_t flight_size(const uint8_t *resp) {
+    return 1800 + sable_load16_be(resp) % 2001;
+}
+
 int sable_tls_wrap_server_hello(const uint8_t *raw_resp, size_t raw_resp_len,
                                 const uint8_t echo_sid[32],
                                 uint8_t *out, size_t out_cap) {
@@ -890,7 +939,9 @@ int sable_tls_wrap_server_hello(const uint8_t *raw_resp, size_t raw_resp_len,
     size_t ext_len = 6 + 40;
     size_t sh_body = 2 + 32 + 1 + 32 + 2 + 1 + 2 + ext_len;
     size_t sh_rec  = 4 + sh_body;
-    size_t total   = (5 + sh_rec) + 6 + (5 + raw_resp_len);
+    if (raw_resp_len < SABLE_RESP_MIN_LEN || raw_resp_len > SABLE_RESP_MAX_LEN) return -1;
+    size_t extra = flight_size(raw_resp);
+    size_t total   = (5 + sh_rec) + 6 + (5 + raw_resp_len) + extra;
     if (total > out_cap) return -1;
 
     uint8_t *p = out;
@@ -909,7 +960,7 @@ int sable_tls_wrap_server_hello(const uint8_t *raw_resp, size_t raw_resp_len,
         memcpy(p, rnd + 32, 32);
     }
     p += 32;
-    *p++ = 0x13; *p++ = 0x03; /* TLS_CHACHA20_POLY1305_SHA256 */
+    *p++ = 0x13; *p++ = 0x01; /* TLS_AES_128_GCM_SHA256 */
     *p++ = 0x00;              /* compression */
     sable_store16_be(p, (uint16_t)ext_len); p += 2;
     /* supported_versions: TLS 1.3 */
@@ -932,6 +983,10 @@ int sable_tls_wrap_server_hello(const uint8_t *raw_resp, size_t raw_resp_len,
     *p++ = 0x17; *p++ = 0x03; *p++ = 0x03;
     sable_store16_be(p, (uint16_t)raw_resp_len); p += 2;
     memcpy(p, raw_resp, raw_resp_len); p += raw_resp_len;
+    *p++ = 0x17; *p++ = 3; *p++ = 3;
+    sable_store16_be(p, (uint16_t)(extra - 5)); p += 2;
+    if (sable_random_bytes(p, extra - 5)) return -1;
+    p += extra - 5;
 
     return (int)(p - out);
 }
@@ -953,10 +1008,15 @@ int sable_tls_unwrap_server_hello(const uint8_t *tcp_buf, size_t tcp_len,
             continue;
         }
         if (rtype == 0x17) {
-            if (rlen > raw_resp_cap) return -1;
+            if (rlen < SABLE_RESP_MIN_LEN || rlen > SABLE_RESP_MAX_LEN || rlen > raw_resp_cap) return -1;
+            size_t end = off + 5 + rlen, extra = flight_size(tcp_buf + off + 5);
+            if (end + 5 > tcp_len) return SABLE_TCP_NEED_MORE;
+            if (memcmp(tcp_buf + end, "\x17\x03\x03", 3) ||
+                sable_load16_be(tcp_buf + end + 3) != extra - 5) return -1;
+            if (end + extra > tcp_len) return SABLE_TCP_NEED_MORE;
             memcpy(raw_resp_out, tcp_buf + off + 5, rlen);
             *raw_resp_len = rlen;
-            *consumed_len = off + 5 + rlen;
+            *consumed_len = end + extra;
             return SABLE_TCP_IS_SABLE;
         }
         return -1;

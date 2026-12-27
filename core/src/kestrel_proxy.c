@@ -12,7 +12,7 @@
  *   - Custom Residential SOCKS5 Proxy Chain over VPN (encrypted 0xFC opcode, all / ai modes)
  *   - Raw-IP TLS SNI & HTTP Host sniffing for L3 TUN (utun) + macOS IP_BOUND_IF bypass
  *   - Server-side O(1) in-memory DNS cache, 2048-slot replay guard, TCP_QUICKACK & S5 pool
- *   - Full-duplex poll() relay with true TCP half-close (SHUT_WR) & 25s encrypted keepalive
+ *   - Full-duplex poll() relay with true TCP half-close (SHUT_WR) & jittered encrypted keepalive
  *   - O(1) FNV-1a domain suffix hash table for AdBlock, Smart RU Split & Server Routing
  */
 
@@ -48,7 +48,7 @@
 #include <unistd.h>
 
 #define KESTREL_CHUNK_MAX      16000
-#define KESTREL_REC_MAX        (KESTREL_CHUNK_MAX + SABLE_TAG_LEN)
+#define KESTREL_REC_MAX        (KESTREL_CHUNK_MAX + 258 + SABLE_TAG_LEN)
 #ifdef KESTREL_IOS_EMBEDDED
 /* Jetsam-safe memory profile for iOS NEPacketTunnelProvider (50 MB hard cap, target <= 18 MB) */
 #define KESTREL_BATCH_CHUNKS   2
@@ -70,10 +70,10 @@
 #define KESTREL_BATCH_PLAIN    (KESTREL_CHUNK_MAX * KESTREL_BATCH_CHUNKS)
 #define KESTREL_BATCH_WIRE     ((5 + KESTREL_REC_MAX) * KESTREL_BATCH_CHUNKS)
 
-#define KESTREL_KEEPALIVE_MS   25000
+
 #define KESTREL_HALFCLOSE_MS   15000
 #define KESTREL_POOL_TTL_MS    180000
-#define KESTREL_POOL_KA_MS     20000
+
 #define KESTREL_MAX_SEQ        (1ULL << 62)
 #define KESTREL_REPLAY_SLOTS   2048
 
@@ -97,10 +97,14 @@ static atomic_uint_fast64_t g_rx_bytes = 0;
 static atomic_uint_fast64_t g_vpn_conns = 0;
 static atomic_uint_fast64_t g_direct_conns = 0;
 static atomic_uint_fast64_t g_blocked_ads = 0;
+static atomic_uint_fast64_t g_custom_proxy_fail = 0;
+static atomic_uint_fast64_t g_direct_dns_blocked_until_ms = 0;
 static atomic_int           g_active_conns = 0;
 
+#if defined(__APPLE__) || defined(KESTREL_IOS_EMBEDDED)
 static pthread_mutex_t g_bind_if_mu = PTHREAD_MUTEX_INITIALIZER;
 static char            g_bind_if[32] = {0};
+#endif
 
 #ifndef KESTREL_IOS_EMBEDDED
 static void on_sig(int sig) {
@@ -269,24 +273,30 @@ static void dns_cache_invalidate(const char *host) {
     pthread_mutex_unlock(&g_dns_mu);
 }
 
-#ifdef KESTREL_IOS_EMBEDDED
 static void dns_cache_clear(void) {
     pthread_mutex_lock(&g_dns_mu);
     memset(g_dns_cache, 0, sizeof(g_dns_cache));
     pthread_mutex_unlock(&g_dns_mu);
 }
-#endif
+
+static int is_fake_ip_v4(uint32_t ip) {
+    uint32_t a = (ip >> 24) & 0xFF;
+    uint32_t b = (ip >> 16) & 0xFF;
+    /* FakeIP benchmarks 198.18.0.0/15, mapdns CGNAT pool 100.64.0.0/10, reserved 240.0.0.0/4 */
+    if (a == 198 && (b == 18 || b == 19)) return 1;
+    if (a == 100 && b >= 64 && b <= 127) return 1;
+    if (a >= 240) return 1;
+    return 0;
+}
 
 static int should_skip_bind_sa(const struct sockaddr *sa, int family) {
     if (family == AF_INET) {
         const struct sockaddr_in *sin = (const struct sockaddr_in *)sa;
         uint32_t ip = ntohl(sin->sin_addr.s_addr);
         uint32_t a = (ip >> 24) & 0xFF;
-        uint32_t b = (ip >> 16) & 0xFF;
-        /* Loopback 127.0.0.0/8, FakeIP benchmarks 198.18.0.0/15, reserved/FakeIP 240.0.0.0/4 */
+        /* Loopback 127.0.0.0/8, FakeIP 198.18.0.0/15, mapdns CGNAT 100.64.0.0/10, reserved 240.0.0.0/4 */
         if (a == 127) return 1;
-        if (a == 198 && (b == 18 || b == 19)) return 1;
-        if (a >= 240) return 1;
+        if (is_fake_ip_v4(ip)) return 1;
         return 0;
     }
     if (family == AF_INET6) {
@@ -296,53 +306,218 @@ static int should_skip_bind_sa(const struct sockaddr *sa, int family) {
     return 0;
 }
 
+static void bind_socket_to_phys_if(int fd, int family) {
+#ifdef __APPLE__
+    char bif_buf[32] = {0};
+    pthread_mutex_lock(&g_bind_if_mu);
+    if (g_bind_if[0]) snprintf(bif_buf, sizeof(bif_buf), "%s", g_bind_if);
+    pthread_mutex_unlock(&g_bind_if_mu);
+    const char *bif = bif_buf[0] ? bif_buf : getenv("KESTREL_BIND_IF");
+    if (bif && bif[0]) {
+        unsigned int ifidx = if_nametoindex(bif);
+        if (ifidx > 0) {
+            if (family == AF_INET) {
+                setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &ifidx, sizeof(ifidx));
+            } else if (family == AF_INET6) {
+                setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &ifidx, sizeof(ifidx));
+            }
+        }
+        return;
+    }
+#endif
+    const char *bip = getenv("KESTREL_BIND_IP");
+    if (bip && bip[0] && family == AF_INET) {
+        struct sockaddr_in bsa;
+        memset(&bsa, 0, sizeof(bsa));
+        bsa.sin_family = AF_INET;
+        if (inet_pton(AF_INET, bip, &bsa.sin_addr) == 1) {
+            bind(fd, (struct sockaddr *)&bsa, sizeof(bsa));
+        }
+    }
+}
+
+/*
+ * Lightweight RFC 1035 direct UDP DNS A-record lookup bound to the physical NIC.
+ * Essential when system DNS is set to in-tunnel mapdns (198.18.0.2 -> 100.64.0.0/10):
+ * lets Smart RU Direct domains resolve their real IPv4 via physical NIC without looping!
+ */
+static size_t dns_skip_name(const uint8_t *msg, size_t len, size_t off) {
+    int hops = 0;
+    while (off < len && hops++ < 64) {
+        uint8_t lab = msg[off];
+        if (lab == 0) return off + 1;
+        if ((lab & 0xC0) == 0xC0) {
+            if (off + 2 > len) return len + 1;
+            return off + 2;
+        }
+        if (lab > 63 || off + 1 + lab > len) return len + 1;
+        off += 1 + (size_t)lab;
+    }
+    return len + 1;
+}
+
+/*
+ * Returns:
+ *   0  -> resolved non-FakeIP IPv4 into *out
+ *  -2  -> DNS server replied (UDP/53 is reachable!), but domain has no A record / NXDOMAIN
+ *  -1  -> timeout or socket error (UDP/53 may be blocked)
+ */
+static int resolve_ipv4_udp_one(const char *host, const char *dns_server,
+                                struct in_addr *out, int timeout_ms) {
+    uint8_t q[512];
+    uint8_t txid[2];
+    if (sable_random_bytes(txid, 2) != 0) {
+        txid[0] = 0x56; txid[1] = 0x47;
+    }
+    memset(q, 0, 12);
+    q[0] = txid[0]; q[1] = txid[1];
+    q[2] = 0x01; /* Standard query, RD=1 */
+    q[5] = 0x01; /* QDCOUNT=1 */
+
+    size_t pos = 12;
+    const char *p = host;
+    while (*p) {
+        if (*p == '.') { p++; continue; }
+        const char *dot = strchr(p, '.');
+        size_t l = dot ? (size_t)(dot - p) : strlen(p);
+        if (l == 0 || l > 63 || pos + 1 + l + 5 > sizeof(q)) return -2;
+        q[pos++] = (uint8_t)l;
+        memcpy(q + pos, p, l);
+        pos += l;
+        p += l;
+        if (*p == '.') p++;
+    }
+    if (pos <= 12 || pos + 5 > sizeof(q)) return -2;
+    q[pos++] = 0x00; /* Root label */
+    q[pos++] = 0x00; q[pos++] = 0x01; /* QTYPE = A */
+    q[pos++] = 0x00; q[pos++] = 0x01; /* QCLASS = IN */
+
+    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd < 0) return -1;
+    bind_socket_to_phys_if(fd, AF_INET);
+
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(53);
+    if (inet_pton(AF_INET, dns_server, &dst.sin_addr) != 1) {
+        close(fd);
+        return -1;
+    }
+
+    if (sendto(fd, q, pos, 0, (struct sockaddr *)&dst, sizeof(dst)) != (ssize_t)pos) {
+        close(fd);
+        return -1;
+    }
+
+    int got_reply = 0;
+    int rem = timeout_ms;
+    while (rem > 0 && !g_stop) {
+        int step = rem > 200 ? 200 : rem;
+        struct pollfd pfd = { .fd = fd, .events = POLLIN };
+        int pr = poll(&pfd, 1, step);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) {
+            rem -= step;
+            continue;
+        }
+        uint8_t resp[512];
+        ssize_t n = recv(fd, resp, sizeof(resp), 0);
+        if (n < 12) continue;
+        if (resp[0] != txid[0] || resp[1] != txid[1]) continue;
+        if ((resp[2] & 0x80) == 0) continue; /* Not a response */
+        got_reply = 1;
+        if ((resp[3] & 0x0F) != 0) break;    /* DNS error (NXDOMAIN/SERVFAIL) - UDP/53 IS alive */
+
+        uint16_t qd = sable_load16_be(resp + 4);
+        uint16_t an = sable_load16_be(resp + 6);
+        size_t off = 12;
+        for (uint16_t i = 0; i < qd; i++) {
+            off = dns_skip_name(resp, (size_t)n, off);
+            if (off + 4 > (size_t)n) { off = (size_t)n + 1; break; }
+            off += 4;
+        }
+        for (uint16_t i = 0; i < an && off <= (size_t)n; i++) {
+            off = dns_skip_name(resp, (size_t)n, off);
+            if (off + 10 > (size_t)n) break;
+            uint16_t rtype  = sable_load16_be(resp + off);
+            uint16_t rclass = sable_load16_be(resp + off + 2);
+            uint16_t rdlen  = sable_load16_be(resp + off + 8);
+            off += 10;
+            if (off + rdlen > (size_t)n) break;
+            if (rtype == 1 && rclass == 1 && rdlen == 4) {
+                struct in_addr cand;
+                memcpy(&cand, resp + off, 4);
+                if (!is_fake_ip_v4(ntohl(cand.s_addr))) {
+                    *out = cand;
+                    close(fd);
+                    return 0;
+                }
+            }
+            off += rdlen;
+        }
+        break;
+    }
+
+    close(fd);
+    return got_reply ? -2 : -1;
+}
+
+static int resolve_ipv4_direct(const char *host, struct in_addr *out, int timeout_ms) {
+    uint64_t now = sable_now_ms();
+    if (now < atomic_load(&g_direct_dns_blocked_until_ms)) {
+        return -1;
+    }
+    static const char *servers[] = { "77.88.8.8", "77.88.8.1", "1.1.1.1" };
+    int per_srv = timeout_ms > 500 ? (timeout_ms / 2) : timeout_ms;
+    int any_reply = 0;
+
+    for (size_t i = 0; i < sizeof(servers) / sizeof(servers[0]) && !g_stop; i++) {
+        int r = resolve_ipv4_udp_one(host, servers[i], out, per_srv);
+        if (r == 0) return 0;
+        if (r == -2) {
+            /* DNS server answered (NXDOMAIN/NODATA) -> UDP/53 is NOT blocked; do NOT trigger cooldown! */
+            any_reply = 1;
+            break;
+        }
+    }
+    if (!any_reply) {
+        /* Every direct DNS server timed out -> carrier likely blocks raw UDP/53 (strict cellular whitelist) */
+        atomic_store(&g_direct_dns_blocked_until_ms, sable_now_ms() + 10000ULL);
+    }
+    return -1;
+}
+
 static int connect_nonblock_sa(const struct sockaddr *sa, socklen_t salen, int family,
                                int socktype, int proto, int timeout_ms) {
     int fd = socket(family, socktype, proto);
     if (fd < 0) return -1;
 
     /*
-     * Bind outbound sockets to the physical NIC (e.g. en0 via KESTREL_BIND_IF)
+     * Bind outbound sockets to the physical NIC (e.g. en0 / pdp_ip0 via KESTREL_BIND_IF)
      * so L3 TUN mode (utun) NEVER loops kestrel-proxy's own server or DIRECT traffic!
-     * Always skip binding for loopback & FakeIP ranges.
+     * Always skip binding for loopback & FakeIP/mapdns ranges.
      */
     if (!should_skip_bind_sa(sa, family)) {
-#ifdef __APPLE__
-        char bif_buf[32] = {0};
-        pthread_mutex_lock(&g_bind_if_mu);
-        if (g_bind_if[0]) snprintf(bif_buf, sizeof(bif_buf), "%s", g_bind_if);
-        pthread_mutex_unlock(&g_bind_if_mu);
-        const char *bif = bif_buf[0] ? bif_buf : getenv("KESTREL_BIND_IF");
-        if (bif && bif[0]) {
-            unsigned int ifidx = if_nametoindex(bif);
-            if (ifidx > 0) {
-                if (family == AF_INET) {
-                    setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &ifidx, sizeof(ifidx));
-                } else if (family == AF_INET6) {
-                    setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &ifidx, sizeof(ifidx));
-                }
-            }
-        } else
-#endif
-        {
-            const char *bip = getenv("KESTREL_BIND_IP");
-            if (bip && bip[0] && family == AF_INET) {
-                struct sockaddr_in bsa;
-                memset(&bsa, 0, sizeof(bsa));
-                bsa.sin_family = AF_INET;
-                if (inet_pton(AF_INET, bip, &bsa.sin_addr) == 1) {
-                    bind(fd, (struct sockaddr *)&bsa, sizeof(bsa));
-                }
-            }
-        }
+        bind_socket_to_phys_if(fd, family);
     }
 
     sable_set_nonblock(fd);
     int r = connect(fd, sa, salen);
     if (r == 0 || errno == EINPROGRESS) {
-        struct pollfd pfd = { .fd = fd, .events = POLLOUT };
-        int pr = poll(&pfd, 1, timeout_ms);
-        if (pr > 0) {
+        int rem_ms = timeout_ms;
+        int pr = 0;
+        while (rem_ms > 0 && !g_stop) {
+            int step = rem_ms > 250 ? 250 : rem_ms;
+            struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+            pr = poll(&pfd, 1, step);
+            if (pr != 0) break;
+            rem_ms -= step;
+        }
+        if (pr > 0 && !g_stop) {
             int err = 0;
             socklen_t el = sizeof(err);
             if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0) {
@@ -362,6 +537,10 @@ static int dial_tcp_family(const char *host, uint16_t port, int timeout_ms, int 
     if (family == AF_INET) {
         struct in_addr cached;
         int is_lit = (inet_pton(AF_INET, host, &cached) == 1);
+        if (is_lit && is_fake_ip_v4(ntohl(cached.s_addr))) {
+            /* Never dial mapdns / benchmark FakeIP directly out of the physical NIC */
+            return -1;
+        }
         int is_cached = !is_lit && dns_cache_lookup(host, &cached);
         if (is_lit || is_cached) {
             struct sockaddr_in sa;
@@ -382,21 +561,49 @@ static int dial_tcp_family(const char *host, uint16_t port, int timeout_ms, int 
     hints.ai_family = family;
     char pstr[16];
     snprintf(pstr, sizeof(pstr), "%u", (unsigned)port);
-    if (getaddrinfo(host, pstr, &hints, &res) != 0 || !res) return -1;
-
+    int saw_fake_ip = 0;
     int fd = -1;
-    for (rp = res; rp != NULL; rp = rp->ai_next) {
-        fd = connect_nonblock_sa(rp->ai_addr, rp->ai_addrlen,
-                                 rp->ai_family, rp->ai_socktype, rp->ai_protocol, timeout_ms);
-        if (fd >= 0) {
+    if (getaddrinfo(host, pstr, &hints, &res) == 0 && res) {
+        for (rp = res; rp != NULL; rp = rp->ai_next) {
             if (rp->ai_family == AF_INET) {
                 const struct sockaddr_in *sin = (const struct sockaddr_in *)rp->ai_addr;
-                dns_cache_put(host, sin->sin_addr);
+                if (is_fake_ip_v4(ntohl(sin->sin_addr.s_addr))) {
+                    saw_fake_ip = 1;
+                    continue;
+                }
             }
-            break;
+            fd = connect_nonblock_sa(rp->ai_addr, rp->ai_addrlen,
+                                     rp->ai_family, rp->ai_socktype, rp->ai_protocol, timeout_ms);
+            if (fd >= 0) {
+                if (rp->ai_family == AF_INET) {
+                    const struct sockaddr_in *sin = (const struct sockaddr_in *)rp->ai_addr;
+                    dns_cache_put(host, sin->sin_addr);
+                }
+                break;
+            }
+        }
+        freeaddrinfo(res);
+    }
+
+    /*
+     * When system DNS is in-tunnel mapdns (198.18.0.2 -> 100.64.0.0/10), getaddrinfo()
+     * returns a FakeIP. Resolve real IPv4 directly via physical NIC (77.88.8.8 / 1.1.1.1)!
+     */
+    if (fd < 0 && family == AF_INET && saw_fake_ip) {
+        struct in_addr direct_addr;
+        if (resolve_ipv4_direct(host, &direct_addr, 900) == 0) {
+            struct sockaddr_in sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.sin_family = AF_INET;
+            sa.sin_port = htons(port);
+            sa.sin_addr = direct_addr;
+            fd = connect_nonblock_sa((struct sockaddr *)&sa, sizeof(sa),
+                                     AF_INET, SOCK_STREAM, IPPROTO_TCP, timeout_ms);
+            if (fd >= 0) {
+                dns_cache_put(host, direct_addr);
+            }
         }
     }
-    freeaddrinfo(res);
     return fd;
 }
 
@@ -424,7 +631,6 @@ static void domain_set_init(domain_set_t *ds, size_t initial_cap) {
     ds->count = 0;
 }
 
-#ifdef KESTREL_IOS_EMBEDDED
 static void domain_set_free(domain_set_t *ds) {
     if (!ds->slots) return;
     for (size_t i = 0; i < ds->cap; i++) {
@@ -435,7 +641,6 @@ static void domain_set_free(domain_set_t *ds) {
     ds->cap   = 0;
     ds->count = 0;
 }
-#endif
 
 static void domain_set_grow(domain_set_t *ds) {
     size_t ncap = ds->cap ? (ds->cap << 1) : 256;
@@ -553,7 +758,8 @@ typedef struct {
     size_t   pre_off;
     size_t   pre_len;
     uint64_t created_ms;
-    uint64_t last_ka_ms;
+    uint64_t next_ka_ms;
+    unsigned padded_data;
 } kestrel_stream_t;
 
 static void ks_close_and_wipe(kestrel_stream_t *ks) {
@@ -588,19 +794,16 @@ static int ks_read_exact_eof(kestrel_stream_t *ks, uint8_t *buf, size_t len) {
     return 0;
 }
 
+static unsigned keepalive_ms(void) {
+    uint16_t rnd = 0;
+    sable_random_bytes((uint8_t *)&rnd, sizeof rnd);
+    return 18000 + rnd % 27001;
+}
+
+/* All records carry an authenticated 16-bit payload length. Zero denotes
+ * a keepalive. Padding is inside AEAD, so zero filling is sufficient. */
 static int kstream_send_ex(kestrel_stream_t *ks, const uint8_t *pt, size_t len, uint8_t *scratch_wire) {
     if (ks->tx_seq >= KESTREL_MAX_SEQ) return -1;
-    if (len == 0) {
-        uint8_t ka[5 + SABLE_TAG_LEN];
-        ka[0] = 0x17; ka[1] = 0x03; ka[2] = 0x03;
-        sable_store16_be(ka + 3, (uint16_t)SABLE_TAG_LEN);
-        uint8_t nonce[12];
-        memset(nonce, 0, 4);
-        sable_store64_be(nonce + 4, ks->tx_seq++);
-        sable_aead_encrypt(NULL, ka + 5, NULL, 0, ka, 5, ks->tx_key, nonce);
-        return write_exact(ks->fd, ka, sizeof(ka));
-    }
-
     uint8_t *wire = scratch_wire;
     int owned = 0;
     if (!wire) {
@@ -611,13 +814,21 @@ static int kstream_send_ex(kestrel_stream_t *ks, const uint8_t *pt, size_t len, 
 
     int rc = 0;
     size_t off = 0;
-    while (off < len) {
+    do {
         if (ks->tx_seq >= KESTREL_MAX_SEQ) { rc = -1; break; }
         size_t wpos = 0;
-        for (int c = 0; c < KESTREL_BATCH_CHUNKS && off < len; c++) {
+        for (int c = 0; c < KESTREL_BATCH_CHUNKS && (off < len || !c); c++) {
             size_t chunk = len - off;
             if (chunk > KESTREL_CHUNK_MAX) chunk = KESTREL_CHUNK_MAX;
-            uint16_t rec_len = (uint16_t)(chunk + SABLE_TAG_LEN);
+            size_t pad = 0;
+            if (!len || ks->padded_data < 3) {
+                uint16_t rnd;
+                if (sable_random_bytes((uint8_t *)&rnd, sizeof rnd)) { rc = -1; break; }
+                pad = len ? 1 + rnd % 96 : 32 + rnd % 225;
+                if (len) ks->padded_data++;
+            }
+            size_t inner = 2 + chunk + pad;
+            uint16_t rec_len = (uint16_t)(inner + SABLE_TAG_LEN);
             uint8_t *hdr = wire + wpos;
             hdr[0] = 0x17; hdr[1] = 0x03; hdr[2] = 0x03;
             sable_store16_be(hdr + 3, rec_len);
@@ -626,14 +837,17 @@ static int kstream_send_ex(kestrel_stream_t *ks, const uint8_t *pt, size_t len, 
             memset(nonce, 0, 4);
             sable_store64_be(nonce + 4, ks->tx_seq++);
 
-            sable_aead_encrypt(hdr + 5, hdr + 5 + chunk,
-                               pt + off, chunk,
+            sable_store16_be(hdr + 5, (uint16_t)chunk);
+            if (chunk) memcpy(hdr + 7, pt + off, chunk);
+            memset(hdr + 7 + chunk, 0, pad);
+            sable_aead_encrypt(hdr + 5, hdr + 5 + inner,
+                               hdr + 5, inner,
                                hdr, 5, ks->tx_key, nonce);
             wpos += 5 + (size_t)rec_len;
             off += chunk;
         }
-        if (write_exact(ks->fd, wire, wpos) != 0) { rc = -1; break; }
-    }
+        if (rc || write_exact(ks->fd, wire, wpos) != 0) { rc = -1; break; }
+    } while (off < len);
     if (owned) free(wire);
     return rc;
 }
@@ -650,9 +864,9 @@ static ssize_t kstream_recv_ex(kestrel_stream_t *ks, uint8_t *out, size_t cap, u
     if (rr != 0) return -1;
     if (hdr[0] != 0x17 || hdr[1] != 0x03) return -1;
     uint16_t rec_len = sable_load16_be(hdr + 3);
-    if (rec_len < SABLE_TAG_LEN || rec_len > KESTREL_REC_MAX) return -1;
+    if (rec_len < 2 + SABLE_TAG_LEN || rec_len > KESTREL_REC_MAX) return -1;
     size_t pt_len = (size_t)rec_len - SABLE_TAG_LEN;
-    if (pt_len > cap) return -1;
+
 
     uint8_t *raw = scratch_raw;
     int owned = 0;
@@ -671,11 +885,13 @@ static ssize_t kstream_recv_ex(kestrel_stream_t *ks, uint8_t *out, size_t cap, u
     memset(nonce, 0, 4);
     sable_store64_be(nonce + 4, ks->rx_seq++);
 
-    int ok = sable_aead_decrypt(pt_len > 0 ? out : NULL, raw, pt_len, raw + pt_len,
+    int ok = sable_aead_decrypt(raw, raw, pt_len, raw + pt_len,
                                 hdr, 5, ks->rx_key, nonce);
+    size_t n = ok ? 0 : sable_load16_be(raw);
+    if (n > cap || n > pt_len - 2 || pt_len - 2 - n > 256) ok = -1;
+    if (!ok && n) memcpy(out, raw + 2, n);
     if (owned) free(raw);
-    if (ok != 0) return -1;
-    return (ssize_t)pt_len;
+    return ok ? -1 : (ssize_t)n;
 }
 
 #ifndef KESTREL_IOS_EMBEDDED
@@ -710,7 +926,7 @@ static void *relay_plain_to_ks(void *arg) {
 
     int err_abort = 0;
     for (;;) {
-        int wait_ms = atomic_load(rp->peer_eof) ? KESTREL_HALFCLOSE_MS : KESTREL_KEEPALIVE_MS;
+        int wait_ms = atomic_load(rp->peer_eof) ? KESTREL_HALFCLOSE_MS : (int)keepalive_ms();
         struct pollfd pfd = { .fd = rp->plain_fd, .events = POLLIN };
         int pr = poll(&pfd, 1, wait_ms);
         if (pr < 0) {
@@ -757,8 +973,8 @@ static void *relay_plain_to_ks(void *arg) {
     return NULL;
 }
 
-static void relay_encrypted_duplex(kestrel_stream_t *ks, int plain_fd,
-                                   int count_stats, int send_keepalive) {
+static uint64_t relay_encrypted_duplex(kestrel_stream_t *ks, int plain_fd,
+                                       int count_stats, int send_keepalive) {
     clear_sock_timeouts(ks->fd);
     clear_sock_timeouts(plain_fd);
 
@@ -767,7 +983,7 @@ static void relay_encrypted_duplex(kestrel_stream_t *ks, int plain_fd,
     if (!buf || !raw) {
         free(buf);
         free(raw);
-        return;
+        return 0;
     }
 
     atomic_int peer_eof = 0;
@@ -786,11 +1002,12 @@ static void relay_encrypted_duplex(kestrel_stream_t *ks, int plain_fd,
         pthread_attr_destroy(&attr);
         free(buf);
         free(raw);
-        return;
+        return 0;
     }
     pthread_attr_destroy(&attr);
 
     int err_abort = 0;
+    uint64_t rx_total = 0;
     for (;;) {
         ssize_t n = kstream_recv_ex(ks, buf, KESTREL_CHUNK_MAX, raw);
         if (n == 0) continue;
@@ -803,6 +1020,7 @@ static void relay_encrypted_duplex(kestrel_stream_t *ks, int plain_fd,
             err_abort = 1;
             break;
         }
+        rx_total += (uint64_t)n;
         if (count_stats) atomic_fetch_add(&g_rx_bytes, (uint64_t)n);
     }
 
@@ -816,6 +1034,7 @@ static void relay_encrypted_duplex(kestrel_stream_t *ks, int plain_fd,
     pthread_join(th, NULL);
     free(buf);
     free(raw);
+    return rx_total;
 }
 
 typedef struct {
@@ -1085,6 +1304,7 @@ static int ends_with_ci(const char *str, const char *suffix) {
     return (n == m) || (str[n - m - 1] == '.');
 }
 
+#ifndef KESTREL_IOS_EMBEDDED
 static int is_private_or_loopback_host(const char *host) {
     if (!host || !host[0]) return 1;
     if (strcasecmp(host, "localhost") == 0 ||
@@ -1104,6 +1324,42 @@ static int is_private_or_loopback_host(const char *host) {
         if (a == 172 && b >= 16 && b <= 31) return 1;
         if (a == 192 && b == 168) return 1;
         if (a == 100 && b >= 64 && b <= 127) return 1;
+        if (a == 198 && (b == 18 || b == 19)) return 1;
+    }
+    struct in6_addr in6;
+    if (inet_pton(AF_INET6, host, &in6) == 1) {
+        if (IN6_IS_ADDR_LOOPBACK(&in6) || IN6_IS_ADDR_LINKLOCAL(&in6) ||
+            IN6_IS_ADDR_UNSPECIFIED(&in6) || (in6.s6_addr[0] & 0xfe) == 0xfc) {
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
+
+/*
+ * Client-side LAN/loopback check (strictly excludes FakeIP / mapdns pools 100.64.0.0/10
+ * and 198.18.0.0/15 so evicted mapdns IPs still undergo TLS SNI sniffing and route cleanly).
+ */
+static int is_client_local_direct_host(const char *host) {
+    if (!host || !host[0]) return 1;
+    if (strcasecmp(host, "localhost") == 0 ||
+        strcmp(host, "::1") == 0 ||
+        strcmp(host, "[::1]") == 0 ||
+        ends_with_ci(host, "local") ||
+        ends_with_ci(host, "localhost")) {
+        return 1;
+    }
+    struct in_addr in4;
+    if (inet_pton(AF_INET, host, &in4) == 1) {
+        uint32_t ip = ntohl(in4.s_addr);
+        uint8_t a = (uint8_t)(ip >> 24);
+        uint8_t b = (uint8_t)((ip >> 16) & 0xff);
+        if (a == 0 || a == 10 || a == 127) return 1;
+        if (a == 169 && b == 254) return 1;
+        if (a == 172 && b >= 16 && b <= 31) return 1;
+        if (a == 192 && b == 168) return 1;
+        return 0;
     }
     struct in6_addr in6;
     if (inet_pton(AF_INET6, host, &in6) == 1) {
@@ -1365,13 +1621,9 @@ static int srv_check_and_remember_tag(srv_ctx_t *srv, const uint8_t tag[16]) {
     return 0;
 }
 
-static sable_session_t *srv_single_lookup(const uint8_t client_pub[32], void *ctx) {
-    sable_session_t *s = (sable_session_t *)ctx;
-    if (sable_ct_memcmp(s->peer_static_pub, client_pub, 32) == 0) return s;
-    return NULL;
-}
+#include "kestrel_clients.h"
 
-static void *srv_worker(void *arg) {
+static void *serve_connection(void *arg, lease_t *slot) {
     srv_worker_arg_t *wa = (srv_worker_arg_t *)arg;
     srv_ctx_t *srv = wa->srv;
     int cfd = wa->cfd;
@@ -1417,11 +1669,12 @@ static void *srv_worker(void *arg) {
     sable_session_t sess;
     sable_session_init(&sess, srv->psk, srv->srv_priv, srv->client_pub, 1380, 0, 0);
     sable_session_t *matched = NULL;
-    uint8_t resp_raw[SABLE_RESP_MAX_LEN], sh_buf[1024];
+    uint8_t resp_raw[SABLE_RESP_MAX_LEN], sh_buf[4608];
 
+    slot->session = &sess;
     int rlen = sable_server_handle_init(srv->psk, srv->srv_priv, srv->srv_pub,
                                         raw_init, raw_len, sable_now_ms(),
-                                        srv_single_lookup, &sess, &matched,
+                                        client_lookup, slot, &matched,
                                         resp_raw, sizeof(resp_raw));
     if (rlen <= 0 || matched == NULL) {
         sable_session_wipe(&sess);
@@ -1563,15 +1816,37 @@ static void *srv_worker(void *arg) {
     return NULL;
 }
 
+static void *srv_worker(void *arg) {
+    lease_t slot = {0};
+    serve_connection(arg, &slot);
+    release_client(&slot);
+    return NULL;
+}
+
 static int run_proxy_server(const char *listen_host, uint16_t port,
                             const char *psk_hex, const char *priv_hex, const char *cli_pub_hex,
                             const char *decoy_host, uint16_t decoy_port,
                             const char *routes_file) {
     srv_ctx_t srv;
     memset(&srv, 0, sizeof(srv));
+    clients_file = getenv("KESTREL_CLIENTS_FILE");
+    if (clients_file && !*clients_file) clients_file = NULL;
+    if (clients_file) {
+        struct sigaction reload_action = {0};
+        reload_action.sa_handler = request_reload;
+        sigemptyset(&reload_action.sa_mask);
+        reload_action.sa_flags = SA_RESTART;
+        if (sigaction(SIGHUP, &reload_action, NULL) || load_clients()) {
+            fprintf(stderr, "Cannot load KESTREL_CLIENTS_FILE\n");
+            return 1;
+        }
+    }
+    if (getenv("KESTREL_PSK")) psk_hex = getenv("KESTREL_PSK");
+    if (getenv("KESTREL_SRV_PRIV")) priv_hex = getenv("KESTREL_SRV_PRIV");
+    if (getenv("KESTREL_CLI_PUB")) cli_pub_hex = getenv("KESTREL_CLI_PUB");
     if (sable_hex_decode(srv.psk, 32, psk_hex) != 0 ||
         sable_hex_decode(srv.srv_priv, 32, priv_hex) != 0 ||
-        sable_hex_decode(srv.client_pub, 32, cli_pub_hex) != 0) {
+        (!clients_file && sable_hex_decode(srv.client_pub, 32, cli_pub_hex) != 0)) {
         fprintf(stderr, "kestrel-proxy server: invalid hex keys\n");
         return 1;
     }
@@ -1613,6 +1888,10 @@ static int run_proxy_server(const char *listen_host, uint16_t port,
     pthread_attr_setstacksize(&attr, 256 * 1024);
 
     while (!g_stop) {
+        if (reload_requested) {
+            reload_requested = 0;
+            if (load_clients()) fprintf(stderr, "Rejected clients reload, keeping previous rules\n");
+        }
         struct pollfd pfd = { .fd = lfd, .events = POLLIN };
         if (poll(&pfd, 1, 300) <= 0) continue;
         int cfd = accept(lfd, NULL, NULL);
@@ -1663,6 +1942,7 @@ typedef struct {
     char     stats_file[256];
 
     pthread_mutex_t    cfg_mu;
+    pthread_mutex_t    cascade_mu;
     char               active_sni[64];
     char               preferred_mobile_sni[64];
     int                mobile_sni_pinned;
@@ -1672,8 +1952,12 @@ typedef struct {
     domain_set_t       ai_set;
 
     pthread_mutex_t  pool_mu;
+    pthread_cond_t   pool_cv;
+    uint64_t         pool_gen;
     kestrel_stream_t pool[KESTREL_POOL_SIZE];
     int              pool_count;
+    int              demand;
+    int              pool_opening;
 } cli_ctx_t;
 
 /*
@@ -1854,7 +2138,7 @@ static void cli_init_builtin_domains(cli_ctx_t *cli, const char *adblock_file) {
     static const char *ru_direct[] = {
         "vk.com", "vkvideo.ru", "userapi.com", "vk-cdn.net", "mycdn.me",
         "yandex.com", "yandex.net", "yastatic.net", "ya.ru",
-        "ozon.com", "wildberries.org", "wbstatic.net",
+        "ozon.com", "wildberries.org", "wbstatic.net", "wbbasket.ru",
         "tinkoff.com", "sberbank.com", "alfabank.com", "vtb.com",
         "gosuslugi.com", "2gis.com", "kinopoisk.com", "dzen.ru",
         "avito.st", "rambler.com", "kaspersky.com", "habr.com", "vc.ru"
@@ -1863,22 +2147,30 @@ static void cli_init_builtin_domains(cli_ctx_t *cli, const char *adblock_file) {
         domain_set_add(&cli->ru_direct_set, ru_direct[i]);
     }
 
+    /* All Google AI/auth/voice/Flow hosts route via clean residential SOCKS5 in mode=ai;
+     * YouTube (youtube.com / googlevideo.com / ytimg.com) remains on the fast VPS. */
     static const char *ai_domains[] = {
         "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com", "clau.de",
         "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "sora.com",
         "openaiapi-site.azureedge.net", "chatgpt.livekit.cloud",
-        "googleapis.com", "clients6.google.com", "clients.google.com",
+        "google.com", "goog", "gstatic.com", "withgoogle.com",
+        "googleapis.com", "clients6.google.com", "clients.google.com", "apis.google.com",
         "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com",
+        "antigravity-pa.googleapis.com", "aisandbox-pa.googleapis.com",
         "generativelanguage.googleapis.com", "alkalimakersuite-pa.clients6.google.com",
-        "antigravity.google", "antigravity.google.com", "antigravity-unleash.goog",
-        "antigravity.static.usercontent.goog", "accounts.google.com",
+        "antigravity.google", "antigravity.google.com", "antigravity.goog",
+        "antigravity.dev", "antigravity.ai",
+        "antigravity-unleash.goog", "antigravity.static.usercontent.goog",
+        "accounts.google.com", "ogs.google.com", "googleusercontent.com",
         "gemini.google.com", "gemini.google", "aistudio.google.com", "makersuite.google.com",
-        "notebooklm.google.com", "notebooklm.google", "labs.google", "deepmind.google",
-        "deepmind.com", "ai.google.dev", "jules.google.com", "jules.google",
+        "notebooklm.google.com", "notebooklm.google", "labs.google", "labs.google.com",
+        "flow.google", "flow.google.com", "codeassist.google.com", "idx.google.com",
+        "firebase.studio", "google.dev", "deepmind.google", "deepmind.com",
+        "ai.google.dev", "jules.google.com", "jules.google",
         "ai.studio", "g.ai", "gemma.ai", "generativeai.google",
         "cursor.sh", "cursor.com", "api2.cursor.sh", "perplexity.ai",
         "x.ai", "grok.com", "midjourney.com",
-        "copilot-proxy.githubusercontent.com", "api.githubcopilot.com",
+        "copilot-proxy.githubusercontent.com", "api.githubcopilot.com", "githubcopilot.com",
         "ifconfig.me", "ipwho.is", "ipinfo.io", "whoer.net", "browserleaks.com"
     };
     for (size_t i = 0; i < sizeof(ai_domains) / sizeof(ai_domains[0]); i++) {
@@ -1887,22 +2179,29 @@ static void cli_init_builtin_domains(cli_ctx_t *cli, const char *adblock_file) {
 }
 
 static int is_direct_domain(const cli_ctx_t *cli, const char *host) {
-    if (is_private_or_loopback_host(host)) return 1;
-#ifdef KESTREL_IOS_EMBEDDED
-    /* In Mobile Whitelist Bypass mode, DNS runs via in-tunnel mapdns (198.18.0.2)
-     * so all non-local domains must route cleanly inside the encrypted tunnel. */
-    if (atomic_load(&cli->mobile_bypass)) return 0;
-#endif
+    if (is_client_local_direct_host(host)) return 1;
     if (!atomic_load(&cli->split_ru)) return 0;
 
     size_t n = strlen(host);
     while (n > 0 && host[n - 1] == '.') n--;
+    int is_ru = 0;
     if ((n > 3 && strncasecmp(host + n - 3, ".ru", 3) == 0) ||
         (n > 3 && strncasecmp(host + n - 3, ".su", 3) == 0) ||
         (n > 10 && strncasecmp(host + n - 10, ".xn--p1ai", 10) == 0)) {
-        return 1;
+        is_ru = 1;
+    } else if (domain_set_match(&cli->ru_direct_set, host)) {
+        is_ru = 1;
     }
-    return domain_set_match(&cli->ru_direct_set, host);
+    if (!is_ru) return 0;
+
+    /* If carrier blocks raw UDP/53 (strict cellular whitelist) and host isn't cached,
+     * route straight through the encrypted tunnel with 0ms delay. */
+    struct in_addr dummy;
+    if (sable_now_ms() < atomic_load(&g_direct_dns_blocked_until_ms) &&
+        !dns_cache_lookup(host, &dummy)) {
+        return 0;
+    }
+    return 1;
 }
 
 static int snapshot_custom_proxy(cli_ctx_t *cli, const char *host, custom_proxy_cfg_t *out) {
@@ -1975,7 +2274,7 @@ static int open_verge_raw_tunnel_once(const cli_ctx_t *cli, const char *sni,
         close(sfd); sable_session_wipe(&sess); return -1;
     }
 
-    uint8_t sh_rx[2048], resp_raw[SABLE_RESP_MAX_LEN];
+    uint8_t sh_rx[4608], resp_raw[SABLE_RESP_MAX_LEN];
     size_t rx_len = 0, rlen = 0, consumed = 0;
     int res = SABLE_TCP_NEED_MORE;
     while (rx_len < sizeof(sh_rx)) {
@@ -1997,7 +2296,7 @@ static int open_verge_raw_tunnel_once(const cli_ctx_t *cli, const char *sni,
     memcpy(ks_out->tx_key, sess.cur.tx_key, 32);
     memcpy(ks_out->rx_key, sess.cur.rx_key, 32);
     ks_out->created_ms = sable_now_ms();
-    ks_out->last_ka_ms = ks_out->created_ms;
+    ks_out->next_ka_ms = ks_out->created_ms + keepalive_ms();
     if (rx_len > consumed) {
         size_t rem = rx_len - consumed;
         if (rem <= sizeof(ks_out->prebuf)) {
@@ -2014,27 +2313,27 @@ static int open_verge_raw_tunnel(cli_ctx_t *cli, kestrel_stream_t *ks_out) {
     if (!atomic_load(&cli->mobile_bypass)) {
         if (open_verge_raw_tunnel_once(cli, cli->sni, 0, 6000, ks_out) == 0) {
             pthread_mutex_lock(&cli->cfg_mu);
-            snprintf(cli->active_sni, sizeof(cli->active_sni), "%s", cli->sni);
+            snprintf(cli->active_sni, sizeof(cli->active_sni), "%.63s", cli->sni);
             pthread_mutex_unlock(&cli->cfg_mu);
             return 0;
         }
         return -1;
     }
 
-    /* Mobile Whitelist Bypass Mode (Miranda / RF TSPU):
-     * 1. Try already-pinned winning SNI first (0 extra probe overhead).
-     * 2. On first dial or failover, walk RF Whitelist SNIs with 3-segment TCP SNI fragmentation
-     *    and fall back to fragmented base SNI so existing VPS configs also work out of the box. */
+    /*
+     * Unified Kestrel v6 Transport (Cellular 5G/LTE + Wi-Fi + macOS):
+     *   1. Try already-pinned winning SNI first with 3-segment ClientHello fragmentation (0 probe overhead).
+     *   2. On first dial or failover, serialize cascade probing via cascade_mu so parallel pool workers
+     *      don't stampede; walk Russian Whitelist SNIs (max.ru -> vk.com -> yandex.ru -> miranda-media.ru ->
+     *      ozon.ru -> gosuslugi.ru -> fragmented base SNI) and pin the first winner instantly.
+     *   3. Final non-fragmented base SNI fallback for strict middleboxes that drop split ClientHello.
+     */
     char pinned[64] = {0};
-    char pref[64] = {0};
     int has_pinned = 0;
     pthread_mutex_lock(&cli->cfg_mu);
     if (cli->mobile_sni_pinned && cli->active_sni[0]) {
         snprintf(pinned, sizeof(pinned), "%s", cli->active_sni);
         has_pinned = 1;
-    }
-    if (cli->preferred_mobile_sni[0]) {
-        snprintf(pref, sizeof(pref), "%s", cli->preferred_mobile_sni);
     }
     pthread_mutex_unlock(&cli->cfg_mu);
 
@@ -2042,7 +2341,37 @@ static int open_verge_raw_tunnel(cli_ctx_t *cli, kestrel_stream_t *ks_out) {
         if (open_verge_raw_tunnel_once(cli, pinned, 1, 3500, ks_out) == 0) {
             return 0;
         }
-        /* Pinned SNI stopped passing -> unpin and probe cascade */
+    }
+
+    pthread_mutex_lock(&cli->cascade_mu);
+    if (g_stop) {
+        pthread_mutex_unlock(&cli->cascade_mu);
+        return -1;
+    }
+
+    /* Check if another worker already discovered and pinned a fresh working SNI while we waited */
+    char cur_pinned[64] = {0};
+    char pref[64] = {0};
+    int cur_has_pinned = 0;
+    pthread_mutex_lock(&cli->cfg_mu);
+    if (cli->mobile_sni_pinned && cli->active_sni[0]) {
+        snprintf(cur_pinned, sizeof(cur_pinned), "%s", cli->active_sni);
+        cur_has_pinned = 1;
+    }
+    if (cli->preferred_mobile_sni[0]) {
+        snprintf(pref, sizeof(pref), "%s", cli->preferred_mobile_sni);
+    }
+    pthread_mutex_unlock(&cli->cfg_mu);
+
+    if (cur_has_pinned && (!has_pinned || strcasecmp(cur_pinned, pinned) != 0)) {
+        pthread_mutex_unlock(&cli->cascade_mu);
+        if (open_verge_raw_tunnel_once(cli, cur_pinned, 1, 3500, ks_out) == 0) {
+            return 0;
+        }
+        pthread_mutex_lock(&cli->cascade_mu);
+    }
+
+    if (has_pinned) {
         pthread_mutex_lock(&cli->cfg_mu);
         cli->mobile_sni_pinned = 0;
         pthread_mutex_unlock(&cli->cfg_mu);
@@ -2064,19 +2393,38 @@ static int open_verge_raw_tunnel(cli_ctx_t *cli, kestrel_stream_t *ks_out) {
             candidates[ncand++] = whitelist_snis[i];
         }
     }
-    candidates[ncand++] = cli->sni; /* Fragmented base SNI fallback */
+    if (cli->sni[0]) {
+        int dup = 0;
+        for (int i = 0; i < ncand; i++) {
+            if (strcasecmp(candidates[i], cli->sni) == 0) { dup = 1; break; }
+        }
+        if (!dup) candidates[ncand++] = cli->sni; /* Fragmented base SNI fallback */
+    }
 
     for (int i = 0; i < ncand && !g_stop; i++) {
         const char *cand = candidates[i];
         if (has_pinned && strcasecmp(cand, pinned) == 0) continue;
         if (open_verge_raw_tunnel_once(cli, cand, 1, 2400, ks_out) == 0) {
             pthread_mutex_lock(&cli->cfg_mu);
-            snprintf(cli->active_sni, sizeof(cli->active_sni), "%s", cand);
+            snprintf(cli->active_sni, sizeof(cli->active_sni), "%.63s", cand);
             cli->mobile_sni_pinned = 1;
             pthread_mutex_unlock(&cli->cfg_mu);
+            pthread_mutex_unlock(&cli->cascade_mu);
             return 0;
         }
     }
+
+    /* Final unfragmented fallback on base SNI (for rare middleboxes that drop split ClientHello) */
+    if (!g_stop && cli->sni[0] &&
+        open_verge_raw_tunnel_once(cli, cli->sni, 0, 2400, ks_out) == 0) {
+        pthread_mutex_lock(&cli->cfg_mu);
+        snprintf(cli->active_sni, sizeof(cli->active_sni), "%.63s", cli->sni);
+        pthread_mutex_unlock(&cli->cfg_mu);
+        pthread_mutex_unlock(&cli->cascade_mu);
+        return 0;
+    }
+
+    pthread_mutex_unlock(&cli->cascade_mu);
     return -1;
 }
 
@@ -2090,6 +2438,7 @@ static int pool_pop(cli_ctx_t *cli, kestrel_stream_t *out) {
         int pr = poll(&pfd, 1, 0);
         if (!stale && pr == 0) {
             *out = cand;
+            if (!cli->pool_count && cli->demand < KESTREL_POOL_SIZE - 4) cli->demand++;
             pthread_mutex_unlock(&cli->pool_mu);
             return 0;
         }
@@ -2099,21 +2448,46 @@ static int pool_pop(cli_ctx_t *cli, kestrel_stream_t *out) {
     return -1;
 }
 
+static void pool_sleep_interruptible(cli_ctx_t *cli, uint64_t expected_gen, long sleep_ms) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    long add_sec = sleep_ms / 1000;
+    long add_ns  = (sleep_ms % 1000) * 1000000L;
+    struct timespec abstime;
+    abstime.tv_sec  = tv.tv_sec + add_sec;
+    abstime.tv_nsec = (long)tv.tv_usec * 1000L + add_ns;
+    if (abstime.tv_nsec >= 1000000000L) {
+        abstime.tv_sec += abstime.tv_nsec / 1000000000L;
+        abstime.tv_nsec %= 1000000000L;
+    }
+
+    pthread_mutex_lock(&cli->pool_mu);
+    if (!g_stop && cli->pool_gen == expected_gen) {
+        pthread_cond_timedwait(&cli->pool_cv, &cli->pool_mu, &abstime);
+    }
+    pthread_mutex_unlock(&cli->pool_mu);
+}
+
 static void *pool_maintainer_thread(void *arg) {
     cli_ctx_t *cli = (cli_ctx_t *)arg;
     int fail_streak = 0;
+    uint64_t seen_gen = 0;
 
     while (!g_stop) {
         uint64_t now = sable_now_ms();
         pthread_mutex_lock(&cli->pool_mu);
+        if (cli->pool_gen != seen_gen) {
+            seen_gen = cli->pool_gen;
+            fail_streak = 0;
+        }
         int write_idx = 0;
         for (int i = 0; i < cli->pool_count; i++) {
             kestrel_stream_t *c = &cli->pool[i];
             struct pollfd pfd = { .fd = c->fd, .events = POLLIN };
             int dead = (now > c->created_ms + KESTREL_POOL_TTL_MS) || (poll(&pfd, 1, 0) != 0);
-            if (!dead && now >= c->last_ka_ms + KESTREL_POOL_KA_MS) {
+            if (!dead && now >= c->next_ka_ms) {
                 if (kstream_send(c, NULL, 0) != 0) dead = 1;
-                else c->last_ka_ms = now;
+                else c->next_ka_ms = now + keepalive_ms();
             }
             if (dead) ks_close_and_wipe(c);
             else {
@@ -2122,7 +2496,11 @@ static void *pool_maintainer_thread(void *arg) {
             }
         }
         cli->pool_count = write_idx;
-        int need = KESTREL_POOL_SIZE - cli->pool_count;
+        /* Count reservations as well as established sockets: all three
+         * desktop workers can observe the same last free slot. */
+        int need = 4 + cli->demand - cli->pool_count - cli->pool_opening;
+        if (need > 0) cli->pool_opening++;
+        uint64_t cur_gen = cli->pool_gen;
         pthread_mutex_unlock(&cli->pool_mu);
 
         if (need > 0) {
@@ -2130,7 +2508,8 @@ static void *pool_maintainer_thread(void *arg) {
             if (open_verge_raw_tunnel(cli, &fresh) == 0) {
                 fail_streak = 0;
                 pthread_mutex_lock(&cli->pool_mu);
-                if (!g_stop && cli->pool_count < KESTREL_POOL_SIZE) {
+                cli->pool_opening--;
+                if (!g_stop && cli->pool_gen == cur_gen && cli->pool_count < 4 + cli->demand) {
                     cli->pool[cli->pool_count++] = fresh;
                 } else {
                     ks_close_and_wipe(&fresh);
@@ -2138,19 +2517,26 @@ static void *pool_maintainer_thread(void *arg) {
                 pthread_mutex_unlock(&cli->pool_mu);
                 continue;
             } else {
+                pthread_mutex_lock(&cli->pool_mu);
+                cli->pool_opening--;
+                pthread_mutex_unlock(&cli->pool_mu);
                 if (fail_streak < 5) fail_streak++;
             }
         }
 
-        long sleep_ms = (fail_streak > 0) ? (220L * fail_streak) : 120L;
-        struct timespec ts = { .tv_sec = sleep_ms / 1000, .tv_nsec = (sleep_ms % 1000) * 1000000L };
-        nanosleep(&ts, NULL);
+#ifdef KESTREL_IOS_EMBEDDED
+        long sleep_ms = (fail_streak > 0) ? (300L * fail_streak) : 1000L;
+#else
+        long sleep_ms = (fail_streak > 0) ? (220L * fail_streak) : 150L;
+#endif
+        pool_sleep_interruptible(cli, cur_gen, sleep_ms);
     }
     return NULL;
 }
 
 static size_t build_connect_header(cli_ctx_t *cli, const char *target_host, uint16_t target_port,
-                                   uint8_t *out, size_t cap) {
+                                   uint8_t *out, size_t cap, int *used_custom_proxy_out) {
+    if (used_custom_proxy_out) *used_custom_proxy_out = 0;
     size_t hlen = strlen(target_host);
     if (hlen == 0 || hlen > 250) return 0;
 
@@ -2173,6 +2559,7 @@ static size_t build_connect_header(cli_ctx_t *cli, const char *target_host, uint
         if (ulen > 0) { memcpy(out + p, cp.user, ulen); p += ulen; }
         out[p++] = (uint8_t)plen;
         if (plen > 0) { memcpy(out + p, cp.pass, plen); p += plen; }
+        if (used_custom_proxy_out) *used_custom_proxy_out = 1;
         return p;
     }
 
@@ -2188,9 +2575,9 @@ static size_t build_connect_header(cli_ctx_t *cli, const char *target_host, uint
 
 static int acquire_verge_tunnel(cli_ctx_t *cli, const char *target_host, uint16_t target_port,
                                 const uint8_t *initial_data, size_t initial_len,
-                                kestrel_stream_t *ks_out) {
+                                kestrel_stream_t *ks_out, int *used_custom_proxy_out) {
     uint8_t hdr[600];
-    size_t hdr_len = build_connect_header(cli, target_host, target_port, hdr, sizeof(hdr));
+    size_t hdr_len = build_connect_header(cli, target_host, target_port, hdr, sizeof(hdr), used_custom_proxy_out);
     if (hdr_len == 0) return -1;
 
     int from_pool = (pool_pop(cli, ks_out) == 0);
@@ -2256,8 +2643,8 @@ static void route_and_relay(cli_ctx_t *cli, int cfd, const char *host, uint16_t 
             close(cfd);
             return;
         }
-        if (is_direct_domain(cli, host)) {
-            int dfd = dial_tcp(host, port, 6000);
+        if (is_client_local_direct_host(host)) {
+            int dfd = dial_tcp(host, port, 4000);
             if (dfd < 0) {
                 send_proxy_error(cfd, send_socks_ok, 0);
                 close(cfd);
@@ -2275,8 +2662,25 @@ static void route_and_relay(cli_ctx_t *cli, int cfd, const char *host, uint16_t 
             close(cfd);
             return;
         }
-    } else if (is_private_or_loopback_host(host)) {
-        int dfd = dial_tcp(host, port, 6000);
+        if (is_direct_domain(cli, host)) {
+            int dfd = dial_tcp(host, port, 3500);
+            if (dfd >= 0) {
+                atomic_fetch_add(&g_direct_conns, 1);
+                if (http_200_reply) write_exact(cfd, (const uint8_t *)http_200_reply, strlen(http_200_reply));
+                if (send_socks_ok) {
+                    uint8_t rep[10] = { 0x05, 0x00, 0x00, 0x01, 0,0,0,0, 0,0 };
+                    write_exact(cfd, rep, 10);
+                }
+                if (initial_len > 0) write_exact(dfd, initial_data, initial_len);
+                relay_raw_duplex(cfd, dfd, 1);
+                close(dfd);
+                close(cfd);
+                return;
+            }
+            /* Direct dial failed (e.g., strict mobile carrier whitelist) -> transparently fall back to VPN tunnel! */
+        }
+    } else if (is_client_local_direct_host(host)) {
+        int dfd = dial_tcp(host, port, 4000);
         if (dfd < 0) {
             send_proxy_error(cfd, send_socks_ok, 0);
             close(cfd);
@@ -2348,21 +2752,25 @@ static void route_and_relay(cli_ctx_t *cli, int cfd, const char *host, uint16_t 
             return;
         }
         if (is_direct_domain(cli, eff_host)) {
-            int dfd = dial_tcp(host, port, 6000);
-            if (dfd < 0) { close(cfd); return; }
-            atomic_fetch_add(&g_direct_conns, 1);
-            if (first_len > 0 && write_exact(dfd, first_ptr, first_len) != 0) {
-                close(dfd); close(cfd); return;
+            int dfd = dial_tcp(eff_host, port, 3500);
+            if (dfd < 0) dfd = dial_tcp(host, port, 3500);
+            if (dfd >= 0) {
+                atomic_fetch_add(&g_direct_conns, 1);
+                if (first_len > 0 && write_exact(dfd, first_ptr, first_len) != 0) {
+                    close(dfd); close(cfd); return;
+                }
+                relay_raw_duplex(cfd, dfd, 1);
+                close(dfd);
+                close(cfd);
+                return;
             }
-            relay_raw_duplex(cfd, dfd, 1);
-            close(dfd);
-            close(cfd);
-            return;
+            /* Fall back to encrypted tunnel if direct RU dial fails */
         }
     }
 
     kestrel_stream_t ks;
-    if (acquire_verge_tunnel(cli, eff_host, port, first_ptr, first_len, &ks) != 0) {
+    int used_custom_proxy = 0;
+    if (acquire_verge_tunnel(cli, eff_host, port, first_ptr, first_len, &ks, &used_custom_proxy) != 0) {
         if (!replied_local) send_proxy_error(cfd, send_socks_ok, 0);
         close(cfd);
         return;
@@ -2370,7 +2778,10 @@ static void route_and_relay(cli_ctx_t *cli, int cfd, const char *host, uint16_t 
     atomic_fetch_add(&g_vpn_conns, 1);
     if (first_len > 0) atomic_fetch_add(&g_tx_bytes, first_len);
 
-    relay_encrypted_duplex(&ks, cfd, 1, 1);
+    uint64_t rx_from_tunnel = relay_encrypted_duplex(&ks, cfd, 1, 1);
+    if (used_custom_proxy && rx_from_tunnel == 0 && first_len > 0) {
+        atomic_fetch_add(&g_custom_proxy_fail, 1);
+    }
     ks_close_and_wipe(&ks);
     close(cfd);
 }
@@ -2397,6 +2808,95 @@ static void parse_host_port(const char *src, char *host_out, size_t host_cap, ui
     } else {
         snprintf(host_out, host_cap, "%s", src);
     }
+}
+
+static int hdr_starts_with_ci(const char *line, size_t line_len, const char *prefix) {
+    size_t plen = strlen(prefix);
+    if (line_len < plen) return 0;
+    return strncasecmp(line, prefix, plen) == 0;
+}
+
+/*
+ * Rewrites plain HTTP proxy requests into clean origin-form requests and strips
+ * proxy fingerprinting headers (Proxy-Connection, Proxy-Authorization, Via, X-Forwarded-*)
+ * so target servers cannot detect that traffic traversed a local HTTP proxy.
+ */
+static size_t sanitize_http_proxy_request(const uint8_t *req, size_t len,
+                                          const char *hdr_end,
+                                          uint8_t *out, size_t out_cap) {
+    const char *src = (const char *)req;
+    const char *first_crlf = strstr(src, "\r\n");
+    if (!first_crlf || first_crlf > hdr_end) return 0;
+
+    size_t pos = 0;
+    /* 1. Rewrite request-line: METHOD http://host[:port]/path HTTP/1.1 -> METHOD /path HTTP/1.1 */
+    const char *sp1 = memchr(src, ' ', (size_t)(first_crlf - src));
+    const char *sp2 = sp1 ? memchr(sp1 + 1, ' ', (size_t)(first_crlf - (sp1 + 1))) : NULL;
+    if (sp1 && sp2) {
+        size_t mlen = (size_t)(sp1 - src);
+        const char *uri = sp1 + 1;
+        size_t ulen = (size_t)(sp2 - uri);
+        const char *ver = sp2 + 1;
+        size_t vlen = (size_t)(first_crlf - ver);
+
+        const char *path = uri;
+        size_t path_len = ulen;
+        const char *scheme = strstr(uri, "://");
+        if (scheme && scheme < sp2) {
+            const char *after = scheme + 3;
+            const char *slash = memchr(after, '/', (size_t)(sp2 - after));
+            if (slash) {
+                path = slash;
+                path_len = (size_t)(sp2 - slash);
+            } else {
+                path = "/";
+                path_len = 1;
+            }
+        }
+        if (pos + mlen + 1 + path_len + 1 + vlen + 2 >= out_cap) return 0;
+        memcpy(out + pos, src, mlen); pos += mlen;
+        out[pos++] = ' ';
+        memcpy(out + pos, path, path_len); pos += path_len;
+        out[pos++] = ' ';
+        memcpy(out + pos, ver, vlen); pos += vlen;
+        out[pos++] = '\r'; out[pos++] = '\n';
+    } else {
+        size_t rlen = (size_t)(first_crlf - src) + 2;
+        if (pos + rlen >= out_cap) return 0;
+        memcpy(out + pos, src, rlen); pos += rlen;
+    }
+
+    /* 2. Copy headers while stripping proxy/forwarding fingerprint headers */
+    const char *cur = first_crlf + 2;
+    while (cur < hdr_end) {
+        const char *eol = strstr(cur, "\r\n");
+        if (!eol || eol > hdr_end) break;
+        size_t llen = (size_t)(eol - cur);
+        if (llen == 0) break;
+        int drop = hdr_starts_with_ci(cur, llen, "proxy-") ||
+                   hdr_starts_with_ci(cur, llen, "via:") ||
+                   hdr_starts_with_ci(cur, llen, "x-forwarded-") ||
+                   hdr_starts_with_ci(cur, llen, "x-real-ip:");
+        if (!drop) {
+            if (pos + llen + 2 >= out_cap) return 0;
+            memcpy(out + pos, cur, llen); pos += llen;
+            out[pos++] = '\r'; out[pos++] = '\n';
+        }
+        cur = eol + 2;
+    }
+
+    if (pos + 2 >= out_cap) return 0;
+    out[pos++] = '\r'; out[pos++] = '\n';
+
+    /* 3. Append any buffered body bytes after \r\n\r\n */
+    size_t body_off = (size_t)((const uint8_t *)(hdr_end + 4) - req);
+    if (body_off < len) {
+        size_t blen = len - body_off;
+        if (pos + blen > out_cap) return 0;
+        memcpy(out + pos, req + body_off, blen);
+        pos += blen;
+    }
+    return pos;
 }
 
 static void *cli_worker(void *arg) {
@@ -2519,7 +3019,13 @@ static void *cli_worker(void *arg) {
             }
         }
         if (host[0] == '\0') { close(cfd); atomic_fetch_sub(&g_active_conns, 1); return NULL; }
-        route_and_relay(cli, cfd, host, port, req, len, NULL, 0);
+        uint8_t clean_req[8192];
+        size_t clean_len = sanitize_http_proxy_request(req, len, hdr_end, clean_req, sizeof(clean_req));
+        if (clean_len > 0) {
+            route_and_relay(cli, cfd, host, port, clean_req, clean_len, NULL, 0);
+        } else {
+            route_and_relay(cli, cfd, host, port, req, len, NULL, 0);
+        }
     }
     atomic_fetch_sub(&g_active_conns, 1);
     return NULL;
@@ -2569,7 +3075,11 @@ static void *cli_listener_thread(void *arg) {
 
     while (!g_stop) {
         struct pollfd pfd = { .fd = lfd, .events = POLLIN };
+#ifdef KESTREL_IOS_EMBEDDED
+        if (poll(&pfd, 1, 1000) <= 0) continue;
+#else
         if (poll(&pfd, 1, 200) <= 0) continue;
+#endif
         int cfd = accept(lfd, NULL, NULL);
         if (cfd < 0) continue;
         cli_worker_arg_t *wa = (cli_worker_arg_t *)malloc(sizeof(*wa));
@@ -2606,15 +3116,16 @@ static void ios_stop_locked(void) {
     if (!g_ios_running) return;
     g_stop = 1;
 
+    pthread_mutex_lock(&g_ios_cli.pool_mu);
+    g_ios_cli.pool_gen++;
+    pthread_cond_broadcast(&g_ios_cli.pool_cv);
+    pthread_mutex_unlock(&g_ios_cli.pool_mu);
+
     if (g_ios_socks_lfd >= 0) {
         shutdown(g_ios_socks_lfd, SHUT_RDWR);
-        close(g_ios_socks_lfd);
-        g_ios_socks_lfd = -1;
     }
     if (g_ios_http_lfd >= 0) {
         shutdown(g_ios_http_lfd, SHUT_RDWR);
-        close(g_ios_http_lfd);
-        g_ios_http_lfd = -1;
     }
 
     pthread_join(g_ios_t_socks, NULL);
@@ -2625,6 +3136,9 @@ static void ios_stop_locked(void) {
     for (int i = 0; i < KESTREL_POOL_WORKERS; i++) {
         pthread_join(g_ios_t_pools[i], NULL);
     }
+
+    if (g_ios_socks_lfd >= 0) { close(g_ios_socks_lfd); g_ios_socks_lfd = -1; }
+    if (g_ios_http_lfd >= 0)  { close(g_ios_http_lfd);  g_ios_http_lfd = -1; }
 
     pthread_mutex_lock(&g_ios_cli.pool_mu);
     for (int i = 0; i < g_ios_cli.pool_count; i++) {
@@ -2643,7 +3157,9 @@ static void ios_stop_locked(void) {
     domain_set_free(&g_ios_cli.ad_set);
     domain_set_free(&g_ios_cli.ru_direct_set);
     domain_set_free(&g_ios_cli.ai_set);
+    pthread_cond_destroy(&g_ios_cli.pool_cv);
     pthread_mutex_destroy(&g_ios_cli.pool_mu);
+    pthread_mutex_destroy(&g_ios_cli.cascade_mu);
     pthread_mutex_destroy(&g_ios_cli.cfg_mu);
     sable_secure_zero(&g_ios_cli, sizeof(g_ios_cli));
     g_ios_running = 0;
@@ -2672,6 +3188,8 @@ int kestrel_ios_start(const char *srv_host, uint16_t srv_port, const char *sni,
     atomic_store(&g_vpn_conns, 0);
     atomic_store(&g_direct_conns, 0);
     atomic_store(&g_blocked_ads, 0);
+    atomic_store(&g_custom_proxy_fail, 0);
+    atomic_store(&g_direct_dns_blocked_until_ms, 0);
     atomic_store(&g_active_conns, 0);
 
     memset(&g_ios_cli, 0, sizeof(g_ios_cli));
@@ -2688,12 +3206,15 @@ int kestrel_ios_start(const char *srv_host, uint16_t srv_port, const char *sni,
 
     atomic_store(&g_ios_cli.split_ru, split_ru ? 1 : 0);
     atomic_store(&g_ios_cli.adblock, adblock ? 1 : 0);
-    atomic_store(&g_ios_cli.mobile_bypass, 0);
-    snprintf(g_ios_cli.active_sni, sizeof(g_ios_cli.active_sni), "%s", g_ios_cli.sni);
+    /* Unified Kestrel v6 Transport active by default across cellular & Wi-Fi */
+    atomic_store(&g_ios_cli.mobile_bypass, 1);
+    snprintf(g_ios_cli.active_sni, sizeof(g_ios_cli.active_sni), "%.63s", g_ios_cli.sni);
     g_ios_cli.mobile_sni_pinned = 0;
     g_ios_cli.fast_open = 1;
     pthread_mutex_init(&g_ios_cli.cfg_mu, NULL);
+    pthread_mutex_init(&g_ios_cli.cascade_mu, NULL);
     pthread_mutex_init(&g_ios_cli.pool_mu, NULL);
+    pthread_cond_init(&g_ios_cli.pool_cv, NULL);
     cli_init_builtin_domains(&g_ios_cli, adblock_file);
     cli_load_custom_proxy(&g_ios_cli, custom_proxy_file);
 
@@ -2702,7 +3223,9 @@ int kestrel_ios_start(const char *srv_host, uint16_t srv_port, const char *sni,
         domain_set_free(&g_ios_cli.ad_set);
         domain_set_free(&g_ios_cli.ru_direct_set);
         domain_set_free(&g_ios_cli.ai_set);
+        pthread_cond_destroy(&g_ios_cli.pool_cv);
         pthread_mutex_destroy(&g_ios_cli.pool_mu);
+        pthread_mutex_destroy(&g_ios_cli.cascade_mu);
         pthread_mutex_destroy(&g_ios_cli.cfg_mu);
         sable_secure_zero(&g_ios_cli, sizeof(g_ios_cli));
         pthread_mutex_unlock(&g_ios_mu);
@@ -2719,7 +3242,9 @@ int kestrel_ios_start(const char *srv_host, uint16_t srv_port, const char *sni,
             domain_set_free(&g_ios_cli.ad_set);
             domain_set_free(&g_ios_cli.ru_direct_set);
             domain_set_free(&g_ios_cli.ai_set);
+            pthread_cond_destroy(&g_ios_cli.pool_cv);
             pthread_mutex_destroy(&g_ios_cli.pool_mu);
+            pthread_mutex_destroy(&g_ios_cli.cascade_mu);
             pthread_mutex_destroy(&g_ios_cli.cfg_mu);
             sable_secure_zero(&g_ios_cli, sizeof(g_ios_cli));
             pthread_mutex_unlock(&g_ios_mu);
@@ -2776,6 +3301,7 @@ void kestrel_ios_update_runtime(int split_ru, int adblock,
     }
     atomic_store(&g_ios_cli.split_ru, split_ru ? 1 : 0);
     atomic_store(&g_ios_cli.adblock, adblock ? 1 : 0);
+    atomic_store(&g_custom_proxy_fail, 0);
 
     pthread_mutex_lock(&g_ios_cli.cfg_mu);
     if ((proxy_mode == CUSTOM_PROXY_ALL || proxy_mode == CUSTOM_PROXY_AI) &&
@@ -2798,13 +3324,19 @@ void kestrel_ios_update_runtime(int split_ru, int adblock,
 
 void kestrel_ios_reset_pool(void) {
     dns_cache_clear();
+    atomic_store(&g_direct_dns_blocked_until_ms, 0);
     pthread_mutex_lock(&g_ios_mu);
     if (g_ios_running) {
+        pthread_mutex_lock(&g_ios_cli.cfg_mu);
+        g_ios_cli.mobile_sni_pinned = 0;
+        pthread_mutex_unlock(&g_ios_cli.cfg_mu);
         pthread_mutex_lock(&g_ios_cli.pool_mu);
         for (int i = 0; i < g_ios_cli.pool_count; i++) {
             ks_close_and_wipe(&g_ios_cli.pool[i]);
         }
         g_ios_cli.pool_count = 0;
+        g_ios_cli.pool_gen++;
+        pthread_cond_broadcast(&g_ios_cli.pool_cv);
         pthread_mutex_unlock(&g_ios_cli.pool_mu);
     }
     pthread_mutex_unlock(&g_ios_mu);
@@ -2822,17 +3354,19 @@ void kestrel_ios_set_mobile_bypass(int enabled, const char *preferred_sni) {
         }
         g_ios_cli.mobile_sni_pinned = 0;
         if (!en) {
-            snprintf(g_ios_cli.active_sni, sizeof(g_ios_cli.active_sni), "%s", g_ios_cli.sni);
+            snprintf(g_ios_cli.active_sni, sizeof(g_ios_cli.active_sni), "%.63s", g_ios_cli.sni);
         }
         pthread_mutex_unlock(&g_ios_cli.cfg_mu);
         atomic_store(&g_ios_cli.mobile_bypass, en);
 
-        /* Flush warm pool immediately so new TLS camouflage / SNI mode takes effect right away */
+        /* Flush warm pool & wake workers immediately so new TLS camouflage / SNI takes effect right away */
         pthread_mutex_lock(&g_ios_cli.pool_mu);
         for (int i = 0; i < g_ios_cli.pool_count; i++) {
             ks_close_and_wipe(&g_ios_cli.pool[i]);
         }
         g_ios_cli.pool_count = 0;
+        g_ios_cli.pool_gen++;
+        pthread_cond_broadcast(&g_ios_cli.pool_cv);
         pthread_mutex_unlock(&g_ios_cli.pool_mu);
     }
     pthread_mutex_unlock(&g_ios_mu);
@@ -2841,18 +3375,22 @@ void kestrel_ios_set_mobile_bypass(int enabled, const char *preferred_sni) {
 void kestrel_ios_get_stats(kestrel_ios_stats_t *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
-    out->tx_bytes     = (uint64_t)atomic_load(&g_tx_bytes);
-    out->rx_bytes     = (uint64_t)atomic_load(&g_rx_bytes);
-    out->vpn_conns    = (uint64_t)atomic_load(&g_vpn_conns);
-    out->direct_conns = (uint64_t)atomic_load(&g_direct_conns);
-    out->blocked_ads  = (uint64_t)atomic_load(&g_blocked_ads);
-    out->active_conns = (int32_t)atomic_load(&g_active_conns);
+    out->tx_bytes          = (uint64_t)atomic_load(&g_tx_bytes);
+    out->rx_bytes          = (uint64_t)atomic_load(&g_rx_bytes);
+    out->vpn_conns         = (uint64_t)atomic_load(&g_vpn_conns);
+    out->direct_conns      = (uint64_t)atomic_load(&g_direct_conns);
+    out->blocked_ads       = (uint64_t)atomic_load(&g_blocked_ads);
+    out->custom_proxy_fail = (uint64_t)atomic_load(&g_custom_proxy_fail);
+    out->active_conns      = (int32_t)atomic_load(&g_active_conns);
 
     pthread_mutex_lock(&g_ios_mu);
     if (g_ios_running) {
         out->mobile_bypass_active = atomic_load(&g_ios_cli.mobile_bypass);
+        pthread_mutex_lock(&g_ios_cli.pool_mu);
+        out->pool_ready = (int32_t)g_ios_cli.pool_count;
+        pthread_mutex_unlock(&g_ios_cli.pool_mu);
         pthread_mutex_lock(&g_ios_cli.cfg_mu);
-        snprintf(out->active_sni, sizeof(out->active_sni), "%s", g_ios_cli.active_sni);
+        snprintf(out->active_sni, sizeof(out->active_sni), "%.63s", g_ios_cli.active_sni);
         pthread_mutex_unlock(&g_ios_cli.cfg_mu);
     }
     pthread_mutex_unlock(&g_ios_mu);
@@ -2866,18 +3404,75 @@ void kestrel_ios_stop(void) {
 
 #else /* !KESTREL_IOS_EMBEDDED */
 
+static void cli_write_stats_json(cli_ctx_t *cli) {
+    if (!cli->stats_file[0]) return;
+    char tmp[300];
+    char sni_snap[64];
+    int pool_ready = 0;
+
+    pthread_mutex_lock(&cli->cfg_mu);
+    snprintf(sni_snap, sizeof(sni_snap), "%.63s", cli->active_sni[0] ? cli->active_sni : cli->sni);
+    pthread_mutex_unlock(&cli->cfg_mu);
+
+    pthread_mutex_lock(&cli->pool_mu);
+    pool_ready = cli->pool_count;
+    pthread_mutex_unlock(&cli->pool_mu);
+
+    snprintf(tmp, sizeof(tmp), "%s.tmp", cli->stats_file);
+    FILE *f = fopen(tmp, "w");
+    if (f) {
+        fprintf(f, "{\"tx\":%llu,\"rx\":%llu,\"vpn\":%llu,\"direct\":%llu,\"ads\":%llu,\"active\":%d,\"pool_ready\":%d,\"mobile_bypass\":%d,\"active_sni\":\"%s\",\"custom_proxy_fail\":%llu}\n",
+                (unsigned long long)atomic_load(&g_tx_bytes),
+                (unsigned long long)atomic_load(&g_rx_bytes),
+                (unsigned long long)atomic_load(&g_vpn_conns),
+                (unsigned long long)atomic_load(&g_direct_conns),
+                (unsigned long long)atomic_load(&g_blocked_ads),
+                atomic_load(&g_active_conns),
+                pool_ready,
+                atomic_load(&cli->mobile_bypass),
+                sni_snap,
+                (unsigned long long)atomic_load(&g_custom_proxy_fail));
+        fclose(f);
+        rename(tmp, cli->stats_file);
+    }
+}
+
 static int run_proxy_client(cli_ctx_t *cli, uint16_t socks_port, uint16_t http_port) {
+    /* Fail-fast synchronous bind BEFORE spawning any worker/pool threads */
+    int socks_lfd = open_local_listener(socks_port);
+    if (socks_lfd < 0) {
+        fprintf(stderr, "kestrel-proxy client: failed to bind SOCKS5 127.0.0.1:%u: %s\n",
+                (unsigned)socks_port, strerror(errno));
+        return 1;
+    }
+
+    int http_lfd = -1;
+    if (http_port > 0) {
+        http_lfd = open_local_listener(http_port);
+        if (http_lfd < 0) {
+            fprintf(stderr, "kestrel-proxy client: failed to bind HTTP 127.0.0.1:%u: %s\n",
+                    (unsigned)http_port, strerror(errno));
+            close(socks_lfd);
+            return 1;
+        }
+    }
+
     pthread_mutex_init(&cli->cfg_mu, NULL);
+    pthread_mutex_init(&cli->cascade_mu, NULL);
     pthread_mutex_init(&cli->pool_mu, NULL);
+    pthread_cond_init(&cli->pool_cv, NULL);
+
     pthread_t t_pools[KESTREL_POOL_WORKERS], t_socks, t_http;
-    listener_arg_t la_socks = { .cli = cli, .lfd = -1, .port = socks_port, .is_socks = 1 };
-    listener_arg_t la_http  = { .cli = cli, .lfd = -1, .port = http_port,  .is_socks = 0 };
+    listener_arg_t la_socks = { .cli = cli, .lfd = socks_lfd, .port = socks_port, .is_socks = 1 };
+    listener_arg_t la_http  = { .cli = cli, .lfd = http_lfd,  .port = http_port,  .is_socks = 0 };
 
     for (int i = 0; i < KESTREL_POOL_WORKERS; i++) {
         pthread_create(&t_pools[i], NULL, pool_maintainer_thread, cli);
     }
     pthread_create(&t_socks, NULL, cli_listener_thread, &la_socks);
-    pthread_create(&t_http,  NULL, cli_listener_thread, &la_http);
+    if (http_lfd >= 0) {
+        pthread_create(&t_http, NULL, cli_listener_thread, &la_http);
+    }
 
     const char *pmode = (cli->custom_proxy.mode == CUSTOM_PROXY_ALL) ? "all"
                       : (cli->custom_proxy.mode == CUSTOM_PROXY_AI)  ? "ai" : "off";
@@ -2887,41 +3482,52 @@ static int run_proxy_client(cli_ctx_t *cli, uint16_t socks_port, uint16_t http_p
             atomic_load(&cli->mobile_bypass),
             KESTREL_POOL_SIZE, KESTREL_POOL_WORKERS, pmode);
 
+    cli_write_stats_json(cli);
+
+    int fast_ticks = 0;
     while (!g_stop) {
-        struct timespec ts = { .tv_sec = 0, .tv_nsec = 500000000L };
+        long sleep_ns = (fast_ticks < 20) ? 150000000L : 500000000L;
+        if (fast_ticks < 20) fast_ticks++;
+        struct timespec ts = { .tv_sec = 0, .tv_nsec = sleep_ns };
         nanosleep(&ts, NULL);
-        if (cli->stats_file[0]) {
-            char tmp[300];
-            char sni_snap[64];
-            pthread_mutex_lock(&cli->cfg_mu);
-            snprintf(sni_snap, sizeof(sni_snap), "%s", cli->active_sni[0] ? cli->active_sni : cli->sni);
-            pthread_mutex_unlock(&cli->cfg_mu);
-            snprintf(tmp, sizeof(tmp), "%s.tmp", cli->stats_file);
-            FILE *f = fopen(tmp, "w");
-            if (f) {
-                fprintf(f, "{\"tx\":%llu,\"rx\":%llu,\"vpn\":%llu,\"direct\":%llu,\"ads\":%llu,\"active\":%d,\"mobile_bypass\":%d,\"active_sni\":\"%s\"}\n",
-                        (unsigned long long)atomic_load(&g_tx_bytes),
-                        (unsigned long long)atomic_load(&g_rx_bytes),
-                        (unsigned long long)atomic_load(&g_vpn_conns),
-                        (unsigned long long)atomic_load(&g_direct_conns),
-                        (unsigned long long)atomic_load(&g_blocked_ads),
-                        atomic_load(&g_active_conns),
-                        atomic_load(&cli->mobile_bypass),
-                        sni_snap);
-                fclose(f);
-                rename(tmp, cli->stats_file);
-            }
-        }
+        cli_write_stats_json(cli);
     }
+
+    pthread_mutex_lock(&cli->pool_mu);
+    cli->pool_gen++;
+    pthread_cond_broadcast(&cli->pool_cv);
+    pthread_mutex_unlock(&cli->pool_mu);
+
+    shutdown(socks_lfd, SHUT_RDWR);
+    if (http_lfd >= 0) shutdown(http_lfd, SHUT_RDWR);
+
     pthread_join(t_socks, NULL);
-    pthread_join(t_http, NULL);
+    if (http_lfd >= 0) pthread_join(t_http, NULL);
     for (int i = 0; i < KESTREL_POOL_WORKERS; i++) {
         pthread_join(t_pools[i], NULL);
     }
+
+    close(socks_lfd);
+    if (http_lfd >= 0) close(http_lfd);
+
     pthread_mutex_lock(&cli->pool_mu);
     for (int i = 0; i < cli->pool_count; i++) ks_close_and_wipe(&cli->pool[i]);
     cli->pool_count = 0;
     pthread_mutex_unlock(&cli->pool_mu);
+
+    for (int w = 0; w < 20 && atomic_load(&g_active_conns) > 0; w++) {
+        struct timespec ts = { .tv_sec = 0, .tv_nsec = 20000000L };
+        nanosleep(&ts, NULL);
+    }
+
+    dns_cache_clear();
+    domain_set_free(&cli->ad_set);
+    domain_set_free(&cli->ru_direct_set);
+    domain_set_free(&cli->ai_set);
+    pthread_cond_destroy(&cli->pool_cv);
+    pthread_mutex_destroy(&cli->pool_mu);
+    pthread_mutex_destroy(&cli->cascade_mu);
+    pthread_mutex_destroy(&cli->cfg_mu);
     return 0;
 }
 
@@ -2974,13 +3580,14 @@ int main(int argc, char **argv) {
         }
         atomic_store(&cli.split_ru, (argc >= 11) ? atoi(argv[10]) : 1);
         atomic_store(&cli.adblock,  (argc >= 12) ? atoi(argv[11]) : 1);
+        /* Unified Kestrel v6 Transport (3-segment SNI fragmentation + whitelist cascade) ON by default */
         const char *env_bypass = getenv("KESTREL_MOBILE_BYPASS");
-        atomic_store(&cli.mobile_bypass, (env_bypass && atoi(env_bypass) != 0) ? 1 : 0);
+        atomic_store(&cli.mobile_bypass, (env_bypass && atoi(env_bypass) == 0) ? 0 : 1);
         const char *env_wsni = getenv("KESTREL_WHITELIST_SNI");
         if (env_wsni && env_wsni[0]) {
             snprintf(cli.preferred_mobile_sni, sizeof(cli.preferred_mobile_sni), "%s", env_wsni);
         }
-        snprintf(cli.active_sni, sizeof(cli.active_sni), "%s", cli.sni);
+        snprintf(cli.active_sni, sizeof(cli.active_sni), "%.63s", cli.sni);
         cli.mobile_sni_pinned = 0;
         cli.fast_open = 1;
         if (argc >= 13 && argv[12][0] && strcmp(argv[12], "-") != 0) {
@@ -2991,7 +3598,13 @@ int main(int argc, char **argv) {
         if (argc >= 15) {
             cli_load_custom_proxy(&cli, argv[14]);
         }
-        return run_proxy_client(&cli, (uint16_t)atoi(argv[2]), (uint16_t)atoi(argv[3]));
+        int rc = run_proxy_client(&cli, (uint16_t)atoi(argv[2]), (uint16_t)atoi(argv[3]));
+        if (rc != 0) {
+            domain_set_free(&cli.ad_set);
+            domain_set_free(&cli.ru_direct_set);
+            domain_set_free(&cli.ai_set);
+        }
+        return rc;
     }
 
     fprintf(stderr, "Invalid arguments\n");

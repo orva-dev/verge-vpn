@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Isolated 120fps Animatable Earth Connection Arc (tuned for iPhone portrait geometry)
+/// Isolated 120fps Animatable Earth Connection Arc (uses shared EarthBackdropProjection so markers match real continents)
 private struct EarthRouteArcCanvas: View, Animatable {
     let originPoint: CGPoint
     var destX: CGFloat
@@ -23,19 +23,19 @@ private struct EarthRouteArcCanvas: View, Animatable {
 
     var body: some View {
         Canvas { ctx, sz in
-            let p0 = CGPoint(x: originPoint.x * sz.width, y: originPoint.y * sz.height)
-            let p2 = CGPoint(x: destX * sz.width, y: destY * sz.height)
+            let p0 = EarthBackdropProjection.screenPoint(for: originPoint, in: sz)
+            let p2 = EarthBackdropProjection.screenPoint(for: CGPoint(x: destX, y: destY), in: sz)
 
             if connectedGlow > 0.01 {
-                let glowCenter = CGPoint(x: sz.width * 0.5, y: sz.height * 0.90)
+                let glowCenter = CGPoint(x: sz.width * 0.5, y: sz.height * 0.86)
                 let grad = Gradient(colors: [
-                    theme.accentMain.opacity(0.18 * Double(connectedGlow)),
-                    theme.accentDark.opacity(0.05 * Double(connectedGlow)),
+                    theme.accentMain.opacity(0.14 * Double(connectedGlow)),
+                    theme.accentDark.opacity(0.04 * Double(connectedGlow)),
                     Color.clear
                 ])
                 ctx.fill(
                     Path(CGRect(origin: .zero, size: sz)),
-                    with: .radialGradient(grad, center: glowCenter, startRadius: 40, endRadius: sz.width * 0.72)
+                    with: .radialGradient(grad, center: glowCenter, startRadius: 36, endRadius: sz.width * 0.68)
                 )
             }
 
@@ -44,7 +44,7 @@ private struct EarthRouteArcCanvas: View, Animatable {
             guard arcProgress > 0.005 else { return }
 
             let dx = abs(p2.x - p0.x)
-            let archLift = max(56.0, min(128.0, dx * 0.42))
+            let archLift = max(48.0, min(116.0, dx * 0.38))
             let ctrl = CGPoint(x: (p0.x + p2.x) * 0.5, y: min(p0.y, p2.y) - archLift)
 
             var fullArc = Path()
@@ -56,13 +56,13 @@ private struct EarthRouteArcCanvas: View, Animatable {
 
             ctx.stroke(
                 shown,
-                with: .color(theme.accentMain.opacity(0.16 * Double(prog))),
-                style: StrokeStyle(lineWidth: 10, lineCap: .round)
+                with: .color(theme.accentMain.opacity(0.14 * Double(prog))),
+                style: StrokeStyle(lineWidth: 9, lineCap: .round)
             )
             ctx.stroke(
                 shown,
-                with: .color(theme.accentLight.opacity(0.30 * Double(prog))),
-                style: StrokeStyle(lineWidth: 4.0, lineCap: .round)
+                with: .color(theme.accentLight.opacity(0.28 * Double(prog))),
+                style: StrokeStyle(lineWidth: 3.6, lineCap: .round)
             )
             ctx.stroke(
                 shown,
@@ -72,30 +72,30 @@ private struct EarthRouteArcCanvas: View, Animatable {
                     endPoint: p2
                 ),
                 style: StrokeStyle(
-                    lineWidth: 1.9,
+                    lineWidth: 1.8,
                     lineCap: .round,
                     dash: state == .connected ? [5.5, 5.5] : [3, 6],
-                    dashPhase: -CGFloat(time * 36)
+                    dashPhase: -CGFloat(time * 34)
                 )
             )
 
             if prog < 0.98 {
                 let tip = quadPt(p0, ctrl, p2, prog)
                 ctx.fill(
-                    Path(ellipseIn: CGRect(x: tip.x - 6, y: tip.y - 6, width: 12, height: 12)),
-                    with: .color(theme.accentLight.opacity(0.42))
+                    Path(ellipseIn: CGRect(x: tip.x - 5.5, y: tip.y - 5.5, width: 11, height: 11)),
+                    with: .color(theme.accentLight.opacity(0.40))
                 )
                 ctx.fill(
-                    Path(ellipseIn: CGRect(x: tip.x - 3, y: tip.y - 3, width: 6, height: 6)),
+                    Path(ellipseIn: CGRect(x: tip.x - 2.8, y: tip.y - 2.8, width: 5.6, height: 5.6)),
                     with: .color(.white)
                 )
             }
 
             if state == .connected && prog > 0.92 {
                 let packets: [(Double, Double, Color, CGFloat)] = [
-                    (0.38, 0.00, theme.accentLight, 3.4),
-                    (0.38, 0.50, Color.white, 2.5),
-                    (-0.30, 0.25, Color.white.opacity(0.88), 2.2)
+                    (0.36, 0.00, theme.accentLight, 3.2),
+                    (0.36, 0.50, Color.white, 2.4),
+                    (-0.28, 0.25, Color.white.opacity(0.86), 2.1)
                 ]
                 for (speed, offset, col, r) in packets {
                     var u = (time * speed + offset).truncatingRemainder(dividingBy: 1.0)
@@ -106,7 +106,7 @@ private struct EarthRouteArcCanvas: View, Animatable {
                         if tu >= 0.0 && tu <= 1.0 {
                             let tp = quadPt(p0, ctrl, p2, CGFloat(tu))
                             let tr = r * CGFloat(1.0 - Double(step) * 0.18)
-                            let alpha = 0.34 * (1.0 - Double(step) * 0.22)
+                            let alpha = 0.32 * (1.0 - Double(step) * 0.22)
                             ctx.fill(
                                 Path(ellipseIn: CGRect(x: tp.x - tr, y: tp.y - tr, width: tr * 2, height: tr * 2)),
                                 with: .color(col.opacity(alpha))
@@ -114,8 +114,8 @@ private struct EarthRouteArcCanvas: View, Animatable {
                         }
                     }
                     let pt = quadPt(p0, ctrl, p2, CGFloat(u))
-                    let halo = CGRect(x: pt.x - r * 2.5, y: pt.y - r * 2.5, width: r * 5.0, height: r * 5.0)
-                    ctx.fill(Path(ellipseIn: halo), with: .color(col.opacity(0.30)))
+                    let halo = CGRect(x: pt.x - r * 2.4, y: pt.y - r * 2.4, width: r * 4.8, height: r * 4.8)
+                    ctx.fill(Path(ellipseIn: halo), with: .color(col.opacity(0.28)))
                     let core = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
                     ctx.fill(Path(ellipseIn: core), with: .color(col))
                 }
@@ -125,23 +125,23 @@ private struct EarthRouteArcCanvas: View, Animatable {
     }
 
     private func drawOriginBeacon(ctx: inout GraphicsContext, pt: CGPoint, active: Bool, t: Double) {
-        let haloR: CGFloat = active ? 9 : 6.5
+        let haloR: CGFloat = active ? 8.5 : 6.0
         ctx.fill(
             Path(ellipseIn: CGRect(x: pt.x - haloR, y: pt.y - haloR, width: haloR * 2, height: haloR * 2)),
-            with: .color(Color.white.opacity(active ? 0.26 : 0.14))
+            with: .color(Color.white.opacity(active ? 0.24 : 0.14))
         )
-        let coreR: CGFloat = 3.2
+        let coreR: CGFloat = 3.0
         ctx.fill(
             Path(ellipseIn: CGRect(x: pt.x - coreR, y: pt.y - coreR, width: coreR * 2, height: coreR * 2)),
             with: .color(.white.opacity(active ? 0.96 : 0.72))
         )
         if active {
             let ph = CGFloat((t * 0.42).truncatingRemainder(dividingBy: 1.0))
-            let rx = 6 + ph * 16
+            let rx = 6 + ph * 15
             let ry = rx * 0.50
             ctx.stroke(
                 Path(ellipseIn: CGRect(x: pt.x - rx, y: pt.y - ry, width: rx * 2, height: ry * 2)),
-                with: .color(Color.white.opacity(Double(1.0 - ph) * 0.44)),
+                with: .color(Color.white.opacity(Double(1.0 - ph) * 0.42)),
                 lineWidth: 1.0
             )
         }
@@ -150,20 +150,20 @@ private struct EarthRouteArcCanvas: View, Animatable {
     private func drawDestBeacon(ctx: inout GraphicsContext, pt: CGPoint, t: Double) {
         for offset in [0.0, 0.5] {
             let ph = CGFloat((t * 0.52 + offset).truncatingRemainder(dividingBy: 1.0))
-            let rx = 6 + ph * 26
+            let rx = 6 + ph * 24
             let ry = rx * 0.48
             ctx.stroke(
                 Path(ellipseIn: CGRect(x: pt.x - rx, y: pt.y - ry, width: rx * 2, height: ry * 2)),
-                with: .color(theme.accentLight.opacity(Double(1.0 - ph) * 0.62)),
-                lineWidth: 1.2
+                with: .color(theme.accentLight.opacity(Double(1.0 - ph) * 0.58)),
+                lineWidth: 1.15
             )
         }
         ctx.fill(
-            Path(ellipseIn: CGRect(x: pt.x - 9, y: pt.y - 9, width: 18, height: 18)),
-            with: .color(theme.accentLight.opacity(0.34))
+            Path(ellipseIn: CGRect(x: pt.x - 8.5, y: pt.y - 8.5, width: 17, height: 17)),
+            with: .color(theme.accentLight.opacity(0.32))
         )
         ctx.fill(
-            Path(ellipseIn: CGRect(x: pt.x - 3.6, y: pt.y - 3.6, width: 7.2, height: 7.2)),
+            Path(ellipseIn: CGRect(x: pt.x - 3.4, y: pt.y - 3.4, width: 6.8, height: 6.8)),
             with: .color(.white)
         )
     }
@@ -185,12 +185,13 @@ public struct EarthRouteArcView: View {
     public let state: TunnelState
     public let theme: AppTheme
     public let reduceMotion: Bool
+    public let isVisible: Bool
 
     @State private var arcProgress: CGFloat = 0.0
     @State private var connectedGlow: CGFloat = 0.0
 
     public init(originPoint: CGPoint, destPoint: CGPoint, originLabel: String, destLabel: String,
-                state: TunnelState, theme: AppTheme, reduceMotion: Bool) {
+                state: TunnelState, theme: AppTheme, reduceMotion: Bool, isVisible: Bool = true) {
         self.originPoint = originPoint
         self.destPoint = destPoint
         self.originLabel = originLabel
@@ -198,11 +199,12 @@ public struct EarthRouteArcView: View {
         self.state = state
         self.theme = theme
         self.reduceMotion = reduceMotion
+        self.isVisible = isVisible
     }
 
     public var body: some View {
         ZStack {
-            TimelineView(.animation(paused: reduceMotion || state == .disconnected)) { tl in
+            TimelineView(.animation(paused: !isVisible || reduceMotion || state == .disconnected)) { tl in
                 EarthRouteArcCanvas(
                     originPoint: originPoint,
                     destX: destPoint.x,
@@ -213,24 +215,29 @@ public struct EarthRouteArcView: View {
                     theme: theme,
                     time: tl.date.timeIntervalSinceReferenceDate
                 )
-                .animation(.spring(duration: 0.55, bounce: 0), value: destPoint)
+                .animation(.spring(duration: 0.52, bounce: 0), value: destPoint)
             }
 
             GeometryReader { geo in
-                let p0 = CGPoint(x: originPoint.x * geo.size.width, y: originPoint.y * geo.size.height)
-                let p2 = CGPoint(x: destPoint.x   * geo.size.width, y: destPoint.y   * geo.size.height)
+                let p0 = EarthBackdropProjection.screenPoint(for: originPoint, in: geo.size)
+                let p2 = EarthBackdropProjection.screenPoint(for: destPoint, in: geo.size)
+                let pinsOverlap = state != .disconnected && hypot(p2.x - p0.x, p2.y - p0.y) < 76
+                let originY = pinsOverlap ? (p0.y - 20) : (p0.y + 18)
+                let destY   = p2.y + 18
 
                 mapPinTag(originLabel, isDest: false)
-                    .position(x: clampX(p0.x, in: geo.size.width), y: p0.y + 18)
+                    .position(x: clampX(p0.x, in: geo.size.width), y: clampY(originY, in: geo.size.height))
 
                 if state != .disconnected {
                     mapPinTag(destLabel, isDest: true)
-                        .position(x: clampX(p2.x, in: geo.size.width), y: p2.y + 18)
-                        .animation(.spring(duration: 0.55, bounce: 0), value: destPoint)
-                        .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                        .position(x: clampX(p2.x, in: geo.size.width), y: clampY(destY, in: geo.size.height))
+                        .animation(.spring(duration: 0.52, bounce: 0), value: destPoint)
+                        .transition(.opacity.combined(with: .scale(scale: 0.90)))
                 }
             }
         }
+        .opacity(isVisible ? 1 : 0)
+        .animation(.easeOut(duration: 0.22), value: isVisible)
         .allowsHitTesting(false)
         .onAppear {
             arcProgress = (state == .connected) ? 1.0 : (state == .connecting ? 0.65 : 0.0)
@@ -254,26 +261,31 @@ public struct EarthRouteArcView: View {
     }
 
     private func clampX(_ x: CGFloat, in width: CGFloat) -> CGFloat {
-        min(max(x, 54), width - 54)
+        min(max(x, 60), width - 60)
+    }
+
+    private func clampY(_ y: CGFloat, in height: CGFloat) -> CGFloat {
+        min(max(y, height * 0.50), height * 0.78)
     }
 
     private func mapPinTag(_ text: String, isDest: Bool) -> some View {
         Text(text)
             .font(.system(size: 10.5, weight: .semibold))
-            .foregroundColor(isDest ? .white : .white.opacity(0.84))
-            .padding(.horizontal, 8.5)
+            .foregroundColor(isDest ? VergePalette.textPrimary : VergePalette.textSecondary)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
             .padding(.vertical, 3.5)
             .background(
                 Capsule()
-                    .fill(Color.black.opacity(0.68))
+                    .fill(VergePalette.canvas.opacity(0.76))
                     .overlay(
                         Capsule().strokeBorder(
-                            isDest ? theme.accentLight.opacity(0.55) : Color.white.opacity(0.18),
-                            lineWidth: 0.8
+                            isDest ? theme.accentLight.opacity(0.48) : VergePalette.hairlineStrong,
+                            lineWidth: 0.9
                         )
                     )
             )
-            .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+            .shadow(color: .black.opacity(0.42), radius: 6, y: 2)
     }
 }
 
@@ -292,7 +304,7 @@ public struct SpecularSweepOverlay: View {
         GeometryReader { geo in
             if visible && !reduceMotion {
                 LinearGradient(
-                    colors: [.clear, Color.white.opacity(0.32), .clear],
+                    colors: [.clear, Color.white.opacity(0.30), .clear],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
@@ -321,6 +333,7 @@ public struct SpecularSweepOverlay: View {
 public struct ConfettiBurstView: View {
     public let accent: Color
     public let startDate: Date
+    public var reduceMotion: Bool
 
     private struct Piece {
         let angle: Double
@@ -343,15 +356,18 @@ public struct ConfettiBurstView: View {
     }
 
     @State private var burstFinished: Bool = false
+    @State private var appearedAt: Date? = nil
 
-    public init(accent: Color, startDate: Date) {
+    public init(accent: Color, startDate: Date, reduceMotion: Bool = false) {
         self.accent = accent
         self.startDate = startDate
+        self.reduceMotion = reduceMotion
     }
 
     public var body: some View {
-        TimelineView(.animation(paused: burstFinished)) { tl in
-            let dt = max(0, tl.date.timeIntervalSince(startDate))
+        TimelineView(.animation(paused: burstFinished || reduceMotion)) { tl in
+            let t0 = appearedAt ?? startDate
+            let dt = reduceMotion ? 99.0 : max(0, tl.date.timeIntervalSince(t0))
             Canvas { ctx, sz in
                 guard dt < 3.6 else { return }
                 let origin = CGPoint(x: sz.width * 0.5, y: sz.height * 0.42)
@@ -385,6 +401,7 @@ public struct ConfettiBurstView: View {
         }
         .allowsHitTesting(false)
         .onAppear {
+            appearedAt = Date()
             burstFinished = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.8) {
                 burstFinished = true
@@ -452,7 +469,7 @@ public struct PingHistoryChart: View {
             ctx.fill(
                 fillPath,
                 with: .linearGradient(
-                    Gradient(colors: [tint.opacity(0.22), tint.opacity(0.0)]),
+                    Gradient(colors: [tint.opacity(0.20), tint.opacity(0.0)]),
                     startPoint: CGPoint(x: 0, y: 0),
                     endPoint: CGPoint(x: 0, y: sz.height)
                 )
@@ -514,7 +531,7 @@ public struct MiniSparkline: View {
             ctx.fill(
                 fillPath,
                 with: .linearGradient(
-                    Gradient(colors: [tint.opacity(0.26), tint.opacity(0.0)]),
+                    Gradient(colors: [tint.opacity(0.24), tint.opacity(0.0)]),
                     startPoint: CGPoint(x: 0, y: 0),
                     endPoint: CGPoint(x: 0, y: sz.height)
                 )
@@ -541,6 +558,51 @@ public struct TactileScaleStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
             .animation(.spring(duration: 0.20, bounce: 0), value: configuration.isPressed)
+    }
+}
+
+/// Unified concentric iOS toggle switch matching macOS VergeToggleStyle (>= 44x44 pt hit area, active theme color)
+public struct VergeToggleStyle: ToggleStyle {
+    public let theme: AppTheme
+
+    public init(theme: AppTheme) {
+        self.theme = theme
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        let trackW: CGFloat = 46
+        let trackH: CGFloat = 26
+        let thumbD: CGFloat = 22
+        let travel: CGFloat = (trackW - thumbD) * 0.5 - 2.0
+
+        Button {
+            withAnimation(.spring(duration: 0.22, bounce: 0)) {
+                configuration.isOn.toggle()
+            }
+        } label: {
+            ZStack {
+                Capsule()
+                    .fill(configuration.isOn ? theme.accentMain : Color.white.opacity(0.14))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                configuration.isOn ? theme.accentLight.opacity(0.38) : VergePalette.hairline,
+                                lineWidth: 0.8
+                            )
+                    )
+                    .frame(width: trackW, height: trackH)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbD, height: thumbD)
+                    .shadow(color: Color.black.opacity(0.28), radius: 2.5, y: 1)
+                    .offset(x: configuration.isOn ? travel : -travel)
+            }
+            .frame(minWidth: 48, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
     }
 }
 
@@ -600,7 +662,7 @@ private struct SpeedGaugeCanvas: View, Animatable {
 
                 ctx.stroke(
                     active,
-                    with: .color(theme.accentMain.opacity(0.22)),
+                    with: .color(theme.accentMain.opacity(0.20)),
                     style: StrokeStyle(lineWidth: 20, lineCap: .round)
                 )
 
@@ -685,28 +747,28 @@ public struct SpeedGaugeView: View {
 
             VStack(spacing: 4) {
                 if phase == .ping {
-                    Text(pingMs.map { "\($0)" } ?? "—")
-                        .font(.system(size: 46, weight: .bold, design: .rounded))
+                    Text(pingMs.map { "\($0)" } ?? "--")
+                        .font(.system(size: 44, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(.white)
+                        .foregroundColor(VergePalette.textPrimary)
                         .contentTransition(.numericText())
                     Text(unitMs)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundColor(theme.accentLight)
                 } else {
                     Text(formatSpeed(mbps))
-                        .font(.system(size: 46, weight: .bold, design: .rounded))
+                        .font(.system(size: 44, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(.white)
+                        .foregroundColor(VergePalette.textPrimary)
                         .contentTransition(.numericText())
                     Text(unitMbps)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(mbps > 0 ? theme.accentLight : .white.opacity(0.45))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(mbps > 0 ? theme.accentLight : VergePalette.textMuted)
                 }
 
                 Text(phaseCaption)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(.white.opacity(0.56))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(VergePalette.textSecondary)
                     .contentTransition(.opacity)
                     .padding(.top, 4)
             }
@@ -757,15 +819,13 @@ public struct LiveStatusDot: View {
     }
 }
 
-/// Bespoke animated Liquid Glass Checkmark Seal for key activation screen (replaces full app icon)
+/// Bespoke animated Checkmark Seal for key activation screen (deterministic TimelineView + Canvas, auto-pauses at 0.95s)
 public struct AnimatedCheckmarkSeal: View {
     public let theme: AppTheme
     public let reduceMotion: Bool
 
-    @State private var circleScale: CGFloat = 0.72
-    @State private var checkProgress: CGFloat = 0.0
-    @State private var ringScale: CGFloat = 0.85
-    @State private var ringOpacity: Double = 0.75
+    @State private var startDate: Date = Date()
+    @State private var animDone: Bool = false
 
     public init(theme: AppTheme, reduceMotion: Bool) {
         self.theme = theme
@@ -773,94 +833,112 @@ public struct AnimatedCheckmarkSeal: View {
     }
 
     public var body: some View {
-        ZStack {
-            // Subtle expanding confirmation pulse ring
-            Circle()
-                .stroke(theme.accentLight.opacity(ringOpacity), lineWidth: 2)
-                .frame(width: 96, height: 96)
-                .scaleEffect(ringScale)
+        TimelineView(.animation(paused: animDone || reduceMotion)) { tl in
+            let dt = (reduceMotion || animDone) ? 1.0 : max(0.0, tl.date.timeIntervalSince(startDate))
 
-            // Outer glass bezel
-            Circle()
-                .fill(theme.accentDark.opacity(0.28))
-                .overlay(
+            // Smooth spring-like scale (0.76 -> 1.04 -> 1.00 over 0.36s)
+            let scale: CGFloat = {
+                if dt >= 0.36 { return 1.0 }
+                let u = dt / 0.36
+                let c1 = 1.70158
+                let c3 = c1 + 1.0
+                let eased = 1.0 + c3 * pow(u - 1.0, 3) + c1 * pow(u - 1.0, 2)
+                return 0.76 + 0.24 * CGFloat(eased)
+            }()
+
+            // Concentric pulse ring (0.04s .. 0.80s)
+            let ringU = min(1.0, max(0.0, (dt - 0.04) / 0.76))
+            let ringEase = 1.0 - pow(1.0 - ringU, 3)
+            let ringScale: CGFloat = 0.88 + 0.56 * CGFloat(ringEase)
+            let ringOpacity: Double = (dt < 0.80) ? (0.68 * (1.0 - ringEase)) : 0.0
+
+            // Self-drawing vector checkmark (0.12s .. 0.46s, guaranteed 1.0 afterwards)
+            let checkU = min(1.0, max(0.0, (dt - 0.12) / 0.34))
+            let checkProgress = CGFloat(1.0 - pow(1.0 - checkU, 3))
+
+            ZStack {
+                if ringOpacity > 0.01 {
                     Circle()
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [theme.accentLight.opacity(0.65), theme.accentMain.opacity(0.18)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1.5
-                        )
-                )
-                .frame(width: 96, height: 96)
+                        .stroke(theme.accentLight.opacity(ringOpacity), lineWidth: 1.8)
+                        .frame(width: 96, height: 96)
+                        .scaleEffect(ringScale)
+                }
 
-            // Inner gradient medallion
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [theme.accentLight, theme.accentDark],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+                // Outer concentric bezel (inner 76 + 10pt padding => 96)
+                Circle()
+                    .fill(theme.accentDark.opacity(0.24))
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [theme.accentLight.opacity(0.60), theme.accentMain.opacity(0.18)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1.2
+                            )
                     )
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
-                )
-                .frame(width: 76, height: 76)
-                .shadow(color: theme.accentMain.opacity(0.48), radius: 20, y: 6)
+                    .frame(width: 96, height: 96)
 
-            // Self-drawing crisp vector checkmark
-            CheckmarkVectorShape()
-                .trim(from: 0, to: checkProgress)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round))
+                // Inner calibrated medallion (WCAG contrast ink matches active theme)
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [theme.buttonTop, theme.buttonBottom],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
+                    )
+                    .frame(width: 76, height: 76)
+                    .shadow(color: Color.black.opacity(0.42), radius: 14, y: 6)
+
+                // Crisp self-drawing vector checkmark
+                Canvas { ctx, sz in
+                    guard checkProgress > 0.005 else { return }
+                    var path = Path()
+                    path.move(to: CGPoint(x: sz.width * 0.06, y: sz.height * 0.54))
+                    path.addLine(to: CGPoint(x: sz.width * 0.38, y: sz.height * 0.94))
+                    path.addLine(to: CGPoint(x: sz.width * 0.96, y: sz.height * 0.08))
+                    let shown = path.trimmedPath(from: 0, to: checkProgress)
+                    ctx.stroke(
+                        shown,
+                        with: .color(theme.buttonForeground),
+                        style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round)
+                    )
+                }
                 .frame(width: 34, height: 26)
+            }
+            .scaleEffect(scale)
         }
-        .scaleEffect(circleScale)
         .onAppear {
+            startDate = Date()
             if reduceMotion {
-                circleScale = 1.0
-                checkProgress = 1.0
-                ringOpacity = 0.0
+                animDone = true
             } else {
-                withAnimation(.spring(duration: 0.48, bounce: 0.25)) {
-                    circleScale = 1.0
-                }
-                withAnimation(.easeOut(duration: 0.42).delay(0.18)) {
-                    checkProgress = 1.0
-                }
-                withAnimation(.easeOut(duration: 0.95).delay(0.12)) {
-                    ringScale = 1.48
-                    ringOpacity = 0.0
+                animDone = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.95) {
+                    animDone = true
                 }
             }
         }
     }
 }
 
-private struct CheckmarkVectorShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: rect.minX + rect.width * 0.06, y: rect.minY + rect.height * 0.54))
-        p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.38, y: rect.maxY - rect.height * 0.06))
-        p.addLine(to: CGPoint(x: rect.maxX - rect.width * 0.04, y: rect.minY + rect.height * 0.08))
-        return p
-    }
-}
-
-/// Signature 0.85s Apple-Keynote Launch Splash Reveal (clean glass V + glint -> fades into Home)
+/// Crisp ~0.8s iOS Launch Reveal Overlay (clean glass V + specular glint -> smooth fade into Home, zero layout/blur stutter)
 public struct VergeLaunchSplashOverlay: View {
     public let theme: AppTheme
     public let reduceMotion: Bool
     public let onFinished: () -> Void
 
-    @State private var logoScale: CGFloat = 0.82
+    @State private var logoScale: CGFloat = 0.84
     @State private var logoOpacity: Double = 0.0
-    @State private var logoBlur: CGFloat = 8.0
     @State private var wordmarkOpacity: Double = 0.0
-    @State private var shimmerTrigger: Int = 0
+    @State private var glintOffset: CGFloat = -1.3
+    @State private var glintVisible: Bool = false
     @State private var overlayOpacity: Double = 1.0
 
     public init(theme: AppTheme, reduceMotion: Bool, onFinished: @escaping () -> Void) {
@@ -871,20 +949,10 @@ public struct VergeLaunchSplashOverlay: View {
 
     public var body: some View {
         ZStack {
-            Color(red: 0.014, green: 0.018, blue: 0.016)
+            VergePalette.canvas
                 .ignoresSafeArea()
 
-            // Soft theme aura glow behind the V
-            RadialGradient(
-                colors: [theme.accentMain.opacity(0.24), theme.accentDark.opacity(0.06), .clear],
-                center: .center,
-                startRadius: 12,
-                endRadius: 210
-            )
-            .ignoresSafeArea()
-            .opacity(logoOpacity)
-
-            VStack(spacing: 18) {
+            VStack(spacing: 16) {
                 ZStack {
                     if let iconImg = EarthAssetCache.icon(for: theme) {
                         Image(uiImage: iconImg)
@@ -892,56 +960,74 @@ public struct VergeLaunchSplashOverlay: View {
                             .aspectRatio(contentMode: .fit)
                             .frame(width: 96, height: 96)
                             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            .overlay {
+                                if glintVisible && !reduceMotion {
+                                    LinearGradient(
+                                        colors: [.clear, Color.white.opacity(0.42), .clear],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                    .frame(width: 42, height: 160)
+                                    .rotationEffect(.degrees(24))
+                                    .offset(x: glintOffset * 96)
+                                    .mask {
+                                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                            .frame(width: 96, height: 96)
+                                    }
+                                }
+                            }
                             .overlay(
-                                SpecularSweepOverlay(trigger: shimmerTrigger, reduceMotion: reduceMotion)
-                                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
                             )
-                            .shadow(color: theme.accentMain.opacity(0.45), radius: 26, y: 8)
+                            .shadow(color: Color.black.opacity(0.48), radius: 20, y: 8)
                     } else {
                         Image(systemName: "checkmark.shield.fill")
-                            .font(.system(size: 52, weight: .semibold))
+                            .font(.system(size: 50, weight: .semibold))
                             .foregroundStyle(LinearGradient(colors: [theme.accentLight, theme.accentMain], startPoint: .top, endPoint: .bottom))
                     }
                 }
                 .scaleEffect(logoScale)
                 .opacity(logoOpacity)
-                .blur(radius: logoBlur)
 
                 Text("VERGE")
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .tracking(6.0)
-                    .foregroundColor(.white.opacity(0.86))
+                    .foregroundColor(VergePalette.textPrimary)
                     .opacity(wordmarkOpacity)
             }
         }
         .opacity(overlayOpacity)
-        .allowsHitTesting(overlayOpacity > 0.1)
+        .allowsHitTesting(overlayOpacity > 0.08)
         .onAppear {
             if reduceMotion {
                 onFinished()
                 return
             }
-            withAnimation(.spring(duration: 0.48, bounce: 0.15)) {
+            withAnimation(.spring(duration: 0.38, bounce: 0.12)) {
                 logoScale = 1.0
                 logoOpacity = 1.0
-                logoBlur = 0.0
             }
-            withAnimation(.easeOut(duration: 0.34).delay(0.14)) {
+            withAnimation(.easeOut(duration: 0.28).delay(0.08)) {
                 wordmarkOpacity = 1.0
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                shimmerTrigger += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                glintOffset = -1.3
+                glintVisible = true
+                withAnimation(.easeOut(duration: 0.44)) {
+                    glintOffset = 1.35
+                }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.72) {
-                withAnimation(.easeInOut(duration: 0.30)) {
-                    logoScale = 1.06
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.56) {
+                withAnimation(.easeInOut(duration: 0.26)) {
+                    logoScale = 1.05
                     overlayOpacity = 0.0
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.05) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.84) {
+                glintVisible = false
                 onFinished()
             }
         }
     }
 }
-

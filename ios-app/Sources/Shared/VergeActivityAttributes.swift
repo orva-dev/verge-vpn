@@ -12,6 +12,8 @@ public struct VergeTunnelActivityAttributes: ActivityAttributes {
         public var downloadText: String
         public var uploadText: String
         public var blockedAds: UInt64
+        public var mobileBypassActive: Bool
+        public var activeSni: String
 
         public init(
             isConnected: Bool,
@@ -20,7 +22,9 @@ public struct VergeTunnelActivityAttributes: ActivityAttributes {
             customProxyLabel: String?,
             downloadText: String,
             uploadText: String,
-            blockedAds: UInt64
+            blockedAds: UInt64,
+            mobileBypassActive: Bool = false,
+            activeSni: String = ""
         ) {
             self.isConnected = isConnected
             self.connectedSince = connectedSince
@@ -29,17 +33,21 @@ public struct VergeTunnelActivityAttributes: ActivityAttributes {
             self.downloadText = downloadText
             self.uploadText = uploadText
             self.blockedAds = blockedAds
+            self.mobileBypassActive = mobileBypassActive
+            self.activeSni = activeSni
         }
     }
 
     public var serverCountry: String
     public var serverCity: String
     public var themeRaw: String
+    public var langRaw: String
 
-    public init(serverCountry: String, serverCity: String, themeRaw: String) {
+    public init(serverCountry: String, serverCity: String, themeRaw: String, langRaw: String = "RU") {
         self.serverCountry = serverCountry
         self.serverCity = serverCity
         self.themeRaw = themeRaw
+        self.langRaw = langRaw
     }
 }
 #endif

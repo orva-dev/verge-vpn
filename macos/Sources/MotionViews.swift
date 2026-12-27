@@ -314,20 +314,20 @@ struct CenterShieldMedallion: View {
                 Circle()
                     .fill(
                         state == .connected
-                        ? theme.accentDark.opacity(hovered ? 0.42 : 0.34)
-                        : Color(red: 0.08, green: 0.10, blue: 0.09).opacity(hovered ? 0.98 : 0.92)
+                        ? theme.accentDark.opacity(hovered ? 0.36 : 0.28)
+                        : VergePalette.surfaceElevated.opacity(hovered ? 0.98 : 0.92)
                     )
                     .overlay(
                         Circle()
                             .strokeBorder(
                                 LinearGradient(
                                     colors: [
-                                        state == .connected ? theme.accentLight.opacity(0.75) : Color.white.opacity(hovered ? 0.24 : 0.15),
-                                        state == .connected ? theme.accentMain.opacity(0.32) : Color.white.opacity(0.04)
+                                        state == .connected ? theme.accentLight.opacity(0.62) : Color.white.opacity(hovered ? 0.22 : 0.12),
+                                        state == .connected ? theme.accentMain.opacity(0.24) : Color.white.opacity(0.04)
                                     ],
                                     startPoint: .top, endPoint: .bottom
                                 ),
-                                lineWidth: 1.2
+                                lineWidth: 1.0
                             )
                     )
 
@@ -364,18 +364,16 @@ struct CenterShieldMedallion: View {
                     .blur(radius: state == .connecting ? 0 : 4)
 
                 Image(systemName: "checkmark.shield.fill")
-                    .font(.system(size: 23, weight: .semibold))
+                    .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(
                         LinearGradient(colors: [theme.accentLight, theme.accentMain], startPoint: .top, endPoint: .bottom)
                     )
-                    .shadow(color: theme.accentMain.opacity(0.55), radius: 8)
                     .scaleEffect(state == .connected ? 1.0 : 0.25)
                     .opacity(state == .connected ? 1.0 : 0.0)
                     .blur(radius: state == .connected ? 0 : 4)
             }
-            .frame(width: 58, height: 58)
-            .shadow(color: state == .connected ? theme.accentMain.opacity(0.28) : .black.opacity(0.45), radius: 14, y: 6)
-            .shadow(color: .black.opacity(0.32), radius: 4, y: 2)
+            .frame(width: 56, height: 56)
+            .shadow(color: .black.opacity(0.42), radius: 12, y: 6)
             .animation(.spring(duration: 0.30, bounce: 0), value: state)
             .animation(.easeOut(duration: 0.14), value: hovered)
         }
@@ -641,6 +639,49 @@ struct TactileScaleStyle: ButtonStyle {
     }
 }
 
+/// Bespoke concentric macOS toggle switch that always reflects active AppTheme color
+/// (native macOS NSSwitch ignores SwiftUI .tint() in standalone builds).
+struct VergeToggleStyle: ToggleStyle {
+    let theme: AppTheme
+    var compact: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let trackW: CGFloat = compact ? 36 : 42
+        let trackH: CGFloat = compact ? 20 : 24
+        let thumbD: CGFloat = compact ? 16 : 20
+        let travel: CGFloat = (trackW - thumbD) * 0.5 - 2.0
+
+        Button {
+            withAnimation(.spring(duration: 0.22, bounce: 0)) {
+                configuration.isOn.toggle()
+            }
+        } label: {
+            ZStack {
+                Capsule()
+                    .fill(configuration.isOn ? theme.accentMain : Color.white.opacity(0.14))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                configuration.isOn ? theme.accentLight.opacity(0.40) : Color.white.opacity(0.10),
+                                lineWidth: 0.8
+                            )
+                    )
+                    .frame(width: trackW, height: trackH)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbD, height: thumbD)
+                    .shadow(color: Color.black.opacity(0.28), radius: 2.5, y: 1)
+                    .offset(x: configuration.isOn ? travel : -travel)
+            }
+            .frame(minWidth: compact ? 40 : 46, minHeight: compact ? 28 : 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
+    }
+}
+
 /// True 120fps Animatable Canvas for Radial Speed Gauge (zero stepping between 100ms network samples)
 private struct SpeedGaugeCanvas: View, Animatable {
     var progress: Double
@@ -775,28 +816,28 @@ struct SpeedGaugeView: View {
 
             VStack(spacing: 4) {
                 if phase == .ping {
-                    Text(pingMs.map { "\($0)" } ?? "—")
-                        .font(.system(size: 46, weight: .bold, design: .rounded))
+                    Text(pingMs.map { "\($0)" } ?? "--")
+                        .font(.system(size: 46, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(.white)
+                        .foregroundColor(VergePalette.textPrimary)
                         .contentTransition(.numericText())
                     Text(unitMs)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundColor(theme.accentLight)
                 } else {
                     Text(formatSpeed(mbps))
-                        .font(.system(size: 46, weight: .bold, design: .rounded))
+                        .font(.system(size: 46, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(.white)
+                        .foregroundColor(VergePalette.textPrimary)
                         .contentTransition(.numericText())
                     Text(unitMbps)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(mbps > 0 ? theme.accentLight : .white.opacity(0.45))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(mbps > 0 ? theme.accentLight : VergePalette.textMuted)
                 }
 
                 Text(phaseCaption)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(.white.opacity(0.56))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(VergePalette.textSecondary)
                     .contentTransition(.opacity)
                     .padding(.top, 4)
             }
@@ -952,12 +993,12 @@ struct VergeLaunchSplashOverlay: View {
 
     var body: some View {
         ZStack {
-            Color(red: 0.014, green: 0.018, blue: 0.016)
+            VergePalette.canvas
                 .ignoresSafeArea()
 
             // Soft radial theme aura behind glass V
             RadialGradient(
-                colors: [theme.accentMain.opacity(0.24), theme.accentDark.opacity(0.06), .clear],
+                colors: [theme.accentMain.opacity(0.22), theme.accentDark.opacity(0.05), .clear],
                 center: .center,
                 startRadius: 14,
                 endRadius: 230

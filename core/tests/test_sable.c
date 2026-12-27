@@ -227,11 +227,23 @@ static void test_sable_protocol_e2e(void) {
     printf("[PASS] Seamless key rotation (prev slot in-flight accept + 180s hard expiry)\n");
 
     /* 4. TCP-443 TLS 1.3 Camouflage & Active Probing Decoy Detection */
-    uint8_t ch_buf[1024], sh_buf[1024], extracted_init[SABLE_INIT_MAX_LEN], extracted_resp[SABLE_RESP_MAX_LEN];
+    uint8_t ch_buf[1024], sh_buf[4608], extracted_init[SABLE_INIT_MAX_LEN], extracted_resp[SABLE_RESP_MAX_LEN];
     init_len = sable_client_build_init(&cli, init_pkt, sizeof(init_pkt), 200000, SABLE_FLAG_TCP);
     int ch_len = sable_tls_wrap_client_hello(init_pkt, (size_t)init_len, "cdn.example.org",
                                              ch_buf, sizeof(ch_buf));
-    assert(ch_len > 100);
+    assert(ch_len >= 514);
+    size_t ext = 78 + sable_load16_be(ch_buf + 76) + 4;
+    int ticket = 0;
+    while (ext + 4 <= (size_t)ch_len) {
+        int id = sable_load16_be(ch_buf + ext);
+        size_t n = sable_load16_be(ch_buf + ext + 2);
+        ext += 4;
+        assert(ext + n <= (size_t)ch_len);
+        if (id == 21) for (size_t j = 0; j < n; j++) assert(!ch_buf[ext+j]);
+        if (id == 41) { assert(ext + n == (size_t)ch_len); ticket++; }
+        ext += n;
+    }
+    assert(ticket == 1);
     assert(ch_buf[0] == 0x16 && ch_buf[1] == 0x03 && ch_buf[2] == 0x01);
 
     size_t raw_len = 0, consumed = 0;
@@ -246,7 +258,10 @@ static void test_sable_protocol_e2e(void) {
     assert(resp_len > 0);
     int sh_len = sable_tls_wrap_server_hello(resp_pkt, (size_t)resp_len, extracted_init + 20,
                                              sh_buf, sizeof(sh_buf));
-    assert(sh_len > resp_len + 100);
+    assert(sh_len >= resp_len + 138 + 1800 && sh_len <= resp_len + 138 + 3800);
+    assert(sh_buf[76] == 0x13 && sh_buf[77] == 1);
+    assert(sable_tls_unwrap_server_hello(sh_buf, (size_t)sh_len - 1,
+        extracted_resp, sizeof extracted_resp, &raw_len, &consumed) == SABLE_TCP_NEED_MORE);
     assert(sable_tls_unwrap_server_hello(sh_buf, (size_t)sh_len,
                                          extracted_resp, sizeof(extracted_resp),
                                          &raw_len, &consumed) == SABLE_TCP_IS_SABLE);

@@ -1,6 +1,28 @@
 import SwiftUI
 import AppKit
 
+/// Unified neutral graphite/obsidian surface ramp (ORVA Design / Unslop standard).
+/// Surfaces stay neutral so all three themes (Emerald / Cobalt / Amber) remain crisp and harmonious.
+enum VergePalette {
+    static let canvas          = Color(red: 0.024, green: 0.027, blue: 0.032) // #060708 deep space obsidian
+    static let canvasNS        = NSColor(red: 0.024, green: 0.027, blue: 0.032, alpha: 1.0)
+    static let surface         = Color(red: 0.075, green: 0.082, blue: 0.094) // #131518 calm graphite card
+    static let surfaceElevated = Color(red: 0.106, green: 0.114, blue: 0.129) // #1B1D21 raised panel / popover
+    static let controlFill     = Color.white.opacity(0.065)
+    static let controlHover    = Color.white.opacity(0.105)
+    static let hairline        = Color.white.opacity(0.085)
+    static let hairlineStrong  = Color.white.opacity(0.16)
+
+    // Strictly 3 text roles
+    static let textPrimary     = Color.white.opacity(0.95)
+    static let textSecondary   = Color.white.opacity(0.62)
+    static let textMuted       = Color.white.opacity(0.40)
+
+    // Semantic feedback
+    static let warning         = Color(red: 0.96, green: 0.75, blue: 0.28)
+    static let danger          = Color(red: 0.96, green: 0.42, blue: 0.42)
+}
+
 enum AppLanguage: String, CaseIterable, Identifiable {
     case ru = "RU"
     case en = "EN"
@@ -28,25 +50,57 @@ enum AppTheme: String, CaseIterable, Identifiable {
 
     var accentLight: Color {
         switch self {
-        case .emerald: return Color(red: 0.38, green: 0.88, blue: 0.58)
-        case .cobalt:  return Color(red: 0.36, green: 0.78, blue: 0.99)
-        case .amber:   return Color(red: 0.98, green: 0.78, blue: 0.34)
+        case .emerald: return Color(red: 0.34, green: 0.86, blue: 0.56)
+        case .cobalt:  return Color(red: 0.38, green: 0.76, blue: 0.99)
+        case .amber:   return Color(red: 0.98, green: 0.78, blue: 0.32)
         }
     }
 
     var accentDark: Color {
         switch self {
-        case .emerald: return Color(red: 0.15, green: 0.58, blue: 0.34)
-        case .cobalt:  return Color(red: 0.14, green: 0.44, blue: 0.86)
-        case .amber:   return Color(red: 0.74, green: 0.46, blue: 0.10)
+        case .emerald: return Color(red: 0.11, green: 0.48, blue: 0.28)
+        case .cobalt:  return Color(red: 0.12, green: 0.38, blue: 0.80)
+        case .amber:   return Color(red: 0.76, green: 0.50, blue: 0.10)
         }
     }
 
     var accentMain: Color {
         switch self {
-        case .emerald: return Color(red: 0.26, green: 0.80, blue: 0.49)
-        case .cobalt:  return Color(red: 0.25, green: 0.65, blue: 0.98)
-        case .amber:   return Color(red: 0.95, green: 0.68, blue: 0.20)
+        case .emerald: return Color(red: 0.20, green: 0.74, blue: 0.44)
+        case .cobalt:  return Color(red: 0.22, green: 0.60, blue: 0.96)
+        case .amber:   return Color(red: 0.94, green: 0.68, blue: 0.18)
+        }
+    }
+
+    /// WCAG >= 5:1 calibrated primary CTA gradient & foreground ink across all 3 themes
+    var buttonTop: Color {
+        switch self {
+        case .emerald: return Color(red: 0.16, green: 0.66, blue: 0.39)
+        case .cobalt:  return Color(red: 0.19, green: 0.54, blue: 0.95)
+        case .amber:   return Color(red: 0.97, green: 0.75, blue: 0.26)
+        }
+    }
+
+    var buttonBottom: Color {
+        switch self {
+        case .emerald: return Color(red: 0.10, green: 0.47, blue: 0.27)
+        case .cobalt:  return Color(red: 0.11, green: 0.36, blue: 0.78)
+        case .amber:   return Color(red: 0.84, green: 0.58, blue: 0.12)
+        }
+    }
+
+    var buttonForeground: Color {
+        switch self {
+        case .emerald, .cobalt: return .white
+        case .amber:            return Color(red: 0.08, green: 0.06, blue: 0.02)
+        }
+    }
+
+    var statusDotNS: NSColor {
+        switch self {
+        case .emerald: return NSColor(red: 0.24, green: 0.84, blue: 0.50, alpha: 1.0)
+        case .cobalt:  return NSColor(red: 0.28, green: 0.72, blue: 1.00, alpha: 1.0)
+        case .amber:   return NSColor(red: 0.98, green: 0.74, blue: 0.24, alpha: 1.0)
         }
     }
 }
@@ -118,10 +172,14 @@ struct L10n {
     // Connection Status
     var notConnected: String      { t("Не подключён", "Not Connected") }
     var connecting: String        { t("Подключение…", "Connecting…") }
+    var disconnecting: String     { t("Отключение…", "Disconnecting…") }
     var connected: String         { t("Защита активна", "Protected") }
 
     var upload: String            { t("Отдача", "Upload") }
     var download: String          { t("Загрузка", "Download") }
+    var unitKBps: String          { t("КБ/с", "KB/s") }
+    var unitMBps: String          { t("МБ/с", "MB/s") }
+    var unitMs: String            { t("мс", "ms") }
 
     var btnConnect: String        { t("Подключить", "Connect") }
     var btnConnecting: String     { t("Подключаем", "Connecting") }
@@ -157,7 +215,8 @@ struct L10n {
     var speedVerdictFast: String  { t("Отлично для 4K-видео, звонков и работы без задержек", "Great for 4K streaming, calls, and instant browsing") }
     var speedVerdictGood: String  { t("Хватит для HD-видео, соцсетей и стабильных звонков", "Smooth HD video, social apps, and stable calls") }
     var speedVerdictBasic: String { t("Соединение стабильно для сайтов, почты и мессенджеров", "Steady connection for browsing, mail, and messaging") }
-    var speedHintIdle: String     { t("Проверьте реальную скорость интернета прямо сейчас", "Measure your real connection speed in a few seconds") }
+    var speedHintIdle: String     { t("Проверьте реальную скорость канала до Cloudflare Edge", "Measure your real throughput to Cloudflare Edge") }
+    var speedFooterIdle: String   { t("Замер занимает около 10 секунд · пинг, загрузка и отдача", "Takes about 10 seconds · latency, download, and upload") }
 
     // Custom Residential SOCKS5 Proxy over VPN
     var proxyTitle: String        { t("Свой прокси поверх VPN", "Custom Proxy over VPN") }
@@ -189,6 +248,7 @@ struct L10n {
     var welcomeTitle: String      { t("Добро пожаловать в Verge", "Welcome to Verge") }
     var welcomeSubtitle: String   { t("Введите ключ доступа или вставьте ссылку verge:// от вашего VPS", "Enter your access key or paste a verge:// link from your VPS") }
     var keyPlaceholder: String    { t("Ключ доступа или ссылка verge://...", "Access key or verge://... link") }
+    var pasteKeyBtn: String       { t("Вставить", "Paste") }
     var activateBtn: String       { t("Активировать ключ", "Activate Key") }
     var fillTestKey: String       { t("Вставить демо-ключ", "Use demo key") }
     var invalidKey: String        { t("Неверный ключ доступа. Проверьте символы и попробуйте снова", "Invalid access key. Check the characters and try again") }
@@ -198,10 +258,11 @@ struct L10n {
 
     // Locations & Hero Server Card
     var locationsTitle: String    { t("Локация подключения", "Server Location") }
-    var locationsSub: String      { t("Маршрут на карте строится от вашего региона (~250 км)", "Route arc is drawn from your approximate region (~250 km)") }
+    var locationsSub: String      { t("Регион определяется автоматически по IP", "Origin region is auto-detected by IP") }
     var originPrefix: String      { t("Вы", "You") }
     var refreshPing: String       { t("Обновить пинг", "Refresh Ping") }
     var heroActiveNode: String    { t("Основной сервер", "Primary Server") }
+    var heroSelectedNode: String  { t("Выбран", "Selected") }
     var heroPingHistory: String   { t("Стабильность отклика", "Response Stability") }
     var heroPingMin: String       { t("Мин", "Min") }
     var heroPingAvg: String       { t("Сред", "Avg") }
@@ -211,33 +272,45 @@ struct L10n {
     var heroDirectRu: String      { t("Сервисы РФ напрямую", "Local sites direct") }
 
     // Features (100% wired to engine)
-    var featuresTitle: String     { t("Умные функции", "Smart Features") }
+    var featuresTitle: String     { t("Функции", "Features") }
     var featuresSub: String       { t("Каждый переключатель напрямую управляет работой соединения", "Every switch directly controls live connection behavior") }
 
     var smartModeTitle: String    { t("Умный режим (для России)", "Smart Split Mode") }
-    var smartModeDesc: String     { t("Зарубежные сервисы через США, банки РФ, Ozon и Госуслуги - напрямую", "Global services via US, Russian banks and local sites go direct") }
+    var smartModeDesc: String     { t("Банки РФ, Ozon и Госуслуги идут напрямую, зарубеж - через туннель", "Russian banks and local sites go direct, global traffic via tunnel") }
 
-    var whitelistTitle: String    { t("Обход белых списков (мобильная сеть)", "Whitelist Bypass (Cellular Hotspot)") }
-    var whitelistDesc: String     { t("Фрагментация SNI и каскад max.ru / vk.com при раздаче интернета с телефона", "3-segment SNI fragmentation and Russian whitelist SNI cascade for cellular hotspot") }
-    var whitelistBadge: String    { t("Обход БС", "Whitelist Bypass") }
+    var whitelistTitle: String    { t("Единый транспорт (SNI-каскад)", "Unified Transport (SNI Cascade)") }
+    var whitelistDesc: String     { t("Фрагментация SNI и каскад max.ru / vk.com для Wi-Fi, Ethernet и раздачи", "SNI fragmentation and max.ru / vk.com cascade across Wi-Fi, Ethernet & hotspot") }
+    var whitelistBadge: String    { t("SNI-каскад", "SNI Cascade") }
 
     var adBlockTitle: String      { t("Блокировка рекламы", "Ad & Tracker Blocker") }
-    var adBlockDesc: String       { t("Скрывает баннеры и скрытые трекеры по базе 1 000+ доменов", "Blocks banners and hidden trackers across 1,000+ domains") }
+    var adBlockDesc: String       { t("Фильтрует баннеры и трекеры по базе 1 000+ доменов", "Blocks banners and hidden trackers across 1,000+ domains") }
 
-    var tunModeTitle: String      { t("Для всех приложений (TUN)", "All Apps Mode (TUN)") }
-    var tunModeDesc: String       { t("Перехватывает весь трафик Mac: работает Antigravity, терминал и игры", "Routes every app on Mac: Antigravity, terminal, and games") }
+    var tunModeTitle: String      { t("Все приложения (TUN)", "All Apps Mode (TUN)") }
+    var tunModeDesc: String       { t("Весь трафик Mac: Antigravity, терминал, браузеры и игры", "Routes every app on Mac: Antigravity, terminal, and games") }
 
-    var cleanDnsTitle: String     { t("Чистый DNS (1.1.1.1)", "Clean DNS (1.1.1.1)") }
-    var cleanDnsDesc: String      { t("Защита от подмены адресов в режиме всех приложений", "Prevents ISP DNS hijacking while All Apps mode is active") }
+    var cleanDnsTitle: String     { t("Защита DNS (mapdns)", "In-Tunnel DNS (mapdns)") }
+    var cleanDnsDesc: String      { t("Внутритуннельный DNS 198.18.0.2 и перехват IPv6 в режиме TUN", "In-tunnel DNS 198.18.0.2 and IPv6 capture in All Apps TUN mode") }
 
     var autoConnTitle: String     { t("Автоподключение", "Connect on Open") }
-    var autoConnDesc: String      { t("Включает защиту автоматически сразу при запуске Verge", "Connects automatically right when Verge opens") }
+    var autoConnDesc: String      { t("Включает защиту автоматически при запуске Verge", "Connects automatically right when Verge opens") }
 
-    var liveStatsAds: String      { t("Реклама скрыта", "Ads blocked") }
+    var liveStatsAds: String      { t("Реклама", "Ads") }
     var liveStatsVpn: String      { t("Через VPN", "Via VPN") }
     var liveStatsDirect: String   { t("Напрямую", "Direct") }
     var tunActiveTag: String      { t("TUN активен", "TUN active") }
+    var tunReadyTag: String       { t("Сервис готов", "Service ready") }
+    var tunSetupTag: String       { t("Настройка 1 раз", "1-time setup") }
     var tunStandbyTag: String     { t("Прокси", "Proxy") }
+
+    // 1-time TUN LaunchDaemon setup sheet
+    var tunSheetTitle: String     { t("Режим всех приложений (TUN)", "All Apps Mode (TUN)") }
+    var tunSheetSub: String       { t("Перехватывает весь трафик Mac: терминал, игры и приложения без поддержки прокси", "Routes all Mac traffic: terminal, games, and apps that ignore system proxy") }
+    var tunSheetExplain: String   { t("macOS один раз запросит пароль администратора для установки системного сервиса Verge TUN. После этого подключение и отключение будут работать в 1 клик без запросов пароля.", "macOS will ask for your administrator password once to install the local Verge TUN service. After that, connecting and disconnecting work in 1 click with no password prompts.") }
+    var tunSheetNoteProxy: String { t("Без TUN системный прокси покрывает браузеры (Safari, Chrome), но Antigravity, терминал, Discord и Go/CLI-приложения требуют режим TUN.", "Without TUN, system proxy covers browsers (Safari, Chrome), while Antigravity, terminal, Discord, and Go/CLI apps require TUN mode.") }
+    var tunInstallBtn: String     { t("Установить сервис (1 раз)", "Install Service (Once)") }
+    var tunInstallingBtn: String  { t("Устанавливаем…", "Installing…") }
+    var toastTunInstalled: String { t("Сервис Verge TUN установлен. Пароль больше не потребуется", "Verge TUN service installed. No more password prompts") }
+    var toastTunInstallFail: String { t("Установка TUN отменена. Verge продолжит работать через прокси", "TUN setup cancelled. Verge continues via system proxy") }
 
     // Settings
     var settingsTitle: String     { t("Настройки", "Settings") }
@@ -249,12 +322,32 @@ struct L10n {
     var changeKeyBtn: String      { t("Сменить ключ", "Change Key") }
     var copyKeyHint: String       { t("Скопировать ключ", "Copy key") }
 
+    // macOS Top Menu Bar & Popover
+    var menuConnection: String    { t("Подключение", "Connection") }
+    var menuNavigate: String      { t("Перейти", "Go") }
+    var menuAppearance: String    { t("Вид", "View") }
+    var menuModes: String         { t("Режимы", "Modes") }
+    var menuOpenWindow: String    { t("Открыть окно Verge", "Open Verge Window") }
+    var menuHideWindow: String    { t("Скрыть окно", "Hide Window") }
+    var menuQuit: String          { t("Выйти из Verge", "Quit Verge") }
+    var menuAbout: String         { t("О программе Verge", "About Verge") }
+    var menuQuickModes: String    { t("Быстрые режимы", "Quick Modes") }
+    var menuServer: String        { t("Сервер", "Server") }
+    var menuNeedKey: String       { t("Введите ключ в окне Verge", "Activate key in Verge window") }
+
     // Quiet status toasts
     var toastKeyCopied: String    { t("Ключ доступа скопирован", "Access key copied") }
-    var toastTunReady: String     { t("Все приложения защищены (TUN + США)", "All apps protected (TUN + US)") }
-    var toastTunFallback: String  { t("Подключено через прокси (для Antigravity включите TUN)", "Connected via proxy (enable TUN for Antigravity)") }
-    var toastConnectFail: String  { t("Не удалось запустить канал. Попробуйте ещё раз", "Could not start tunnel. Please try again") }
+    var toastTunReady: String     { t("Все приложения защищены (TUN)", "All apps protected (TUN)") }
+    var toastTunFallback: String  { t("Подключено через прокси (TUN не запущен)", "Connected via proxy (TUN unavailable)") }
+    var toastProxyNeedsTun: String { t("Работает прокси. Для Antigravity и терминала включите TUN", "Proxy active. Enable TUN for Antigravity and terminal") }
+    var toastEnableTunBtn: String  { t("Включить TUN", "Enable TUN") }
+    var toastConnectFail: String  { t("Не удалось запустить канал. Сеть не изменена, проверьте доступность сервера", "Could not establish tunnel. Network unchanged, check server reachability") }
+    var toastPortBusy: String     { t("Все локальные порты Verge заняты. Освободите порты и повторите", "All local Verge ports are busy. Free a port and retry") }
+    var toastNoLiveCfg: String    { t("Отсутствует конфигурация сервера в сборке", "Server configuration is missing in this build") }
+    var toastDaemonLost: String   { t("Соединение прервано. Системный прокси восстановлен", "Connection dropped. System proxy restored") }
     var toastProxySaved: String   { t("Свой прокси сохранён и применён", "Custom proxy saved and applied") }
-    var toastWhitelistOn: String  { t("Обход белых списков включён (SNI-каскад)", "Whitelist bypass enabled (SNI cascade)") }
-    var toastWhitelistOff: String { t("Обход белых списков выключен", "Whitelist bypass disabled") }
+    var toastCustomProxyFail: String { t("Свой прокси не отвечает. Отключите его для восстановления ИИ и сайтов", "Custom proxy is unreachable. Disable it to restore AI and sites") }
+    var toastDisableProxyBtn: String { t("Отключить", "Disable") }
+    var toastWhitelistOn: String  { t("Единый транспорт включён (SNI-каскад)", "Unified transport enabled (SNI cascade)") }
+    var toastWhitelistOff: String { t("Базовый SNI без фрагментации", "Standard SNI without fragmentation") }
 }

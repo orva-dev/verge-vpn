@@ -20,6 +20,10 @@ private struct LiveCryptoConfig: Codable {
     let server_port: Int?
     let sni: String?
     let access_key_sha256: String?
+    let country_ru: String?
+    let country_en: String?
+    let city_ru: String?
+    let city_en: String?
 }
 
 /// Captures honest 1-RTT HTTP response latency (responseStart - requestStart)
@@ -47,6 +51,84 @@ private final class PingMetricsCollector: NSObject, URLSessionTaskDelegate, @unc
         guard !copy.isEmpty else { return nil }
         let sorted = copy.sorted()
         return sorted[sorted.count / 2]
+    }
+}
+
+/// Zero-copy chunked download byte counter for iOS Speed Test (avoids 1-byte AsyncBytes overhead)
+private final class SpeedDownloadCollector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var totalBytes: Int64 = 0
+    private var completedTasks: Int = 0
+    private var failedTasks: Int = 0
+    private let fallbackURL: URL?
+    private weak var sessionRef: URLSession?
+    private var usedFallback: Set<Int> = []
+
+    init(fallbackURL: URL?) {
+        self.fallbackURL = fallbackURL
+    }
+
+    func attach(session: URLSession) {
+        lock.lock()
+        sessionRef = session
+        lock.unlock()
+    }
+
+    func value() -> Int64 {
+        lock.lock()
+        let v = totalBytes
+        lock.unlock()
+        return v
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            completionHandler(.cancel)
+            startFallbackIfNeeded(for: dataTask)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let count = Int64(data.count)
+        lock.lock()
+        totalBytes += count
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let err = error as NSError?, err.code != NSURLErrorCancelled {
+            startFallbackIfNeeded(for: task)
+            lock.lock()
+            failedTasks += 1
+            lock.unlock()
+        } else {
+            lock.lock()
+            completedTasks += 1
+            lock.unlock()
+        }
+    }
+
+    private func startFallbackIfNeeded(for task: URLSessionTask) {
+        guard let fbURL = fallbackURL else { return }
+        lock.lock()
+        let already = usedFallback.contains(task.taskIdentifier)
+        if !already { usedFallback.insert(task.taskIdentifier) }
+        let sess = sessionRef
+        lock.unlock()
+        guard !already, let sess else { return }
+
+        var fbReq = URLRequest(url: fbURL)
+        fbReq.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        fbReq.setValue("bytes=0-24999999", forHTTPHeaderField: "Range")
+        let fbTask = sess.dataTask(with: fbReq)
+        lock.lock()
+        usedFallback.insert(fbTask.taskIdentifier)
+        lock.unlock()
+        fbTask.resume()
     }
 }
 
@@ -93,9 +175,9 @@ final class VergeIOSEngine: ObservableObject {
     @Published var state: TunnelState = .disconnected
     @Published var elapsedSeconds: Int = 0
     @Published var uploadVal: Int = 0
-    @Published var uploadUnit: String = "KB/S"
+    @Published var uploadIsMB: Bool = false
     @Published var downloadVal: Int = 0
-    @Published var downloadUnit: String = "KB/S"
+    @Published var downloadIsMB: Bool = false
     @Published var downHistory: [Double] = Array(repeating: 0.08, count: 22)
     @Published var upHistory: [Double] = Array(repeating: 0.08, count: 22)
     @Published var blockedAdsCount: UInt64 = 0
@@ -104,67 +186,73 @@ final class VergeIOSEngine: ObservableObject {
     @Published var activeConnsCount: Int = 0
     @Published var extensionMemoryMB: Double = 0.0
     @Published var activeBindInterface: String = ""
+    @Published var tunnelDnsMode: String = "mapdns"
+    @Published var tunnelPoolReady: Int = 0
+
+    var uploadUnit: String   { uploadIsMB ? l10n.unitMBps : l10n.unitKBps }
+    var downloadUnit: String { downloadIsMB ? l10n.unitMBps : l10n.unitKBps }
 
     // Auto Wi-Fi / Cellular Detection & Mobile Whitelist Bypass (Miranda / RF TSPU)
     @Published var networkMode: NetworkTransportMode = .auto {
         didSet {
+            guard oldValue != networkMode else { return }
             UserDefaults.standard.set(networkMode.rawValue, forKey: "verge_net_mode")
-            if isReady { pushRuntimeSettingsToTunnel() }
-        }
-    }
-    @Published var detectedNetwork: DetectedNetworkKind = .wifi
-    @Published var mobileBypassActiveInTunnel: Bool = false
-    @Published var activeTunnelSni: String = ""
-    @Published var mobileWhitelistSni: String = "max.ru" {
-        didSet {
-            UserDefaults.standard.set(mobileWhitelistSni, forKey: "verge_mobile_sni")
-            if isReady { pushRuntimeSettingsToTunnel() }
-        }
-    }
-
-    var isMobileBypassEffective: Bool {
-        if state == .connected {
-            return mobileBypassActiveInTunnel || networkMode == .mobile || (networkMode == .auto && detectedNetwork == .cellular)
-        }
-        switch networkMode {
-        case .mobile: return true
-        case .wifi:   return false
-        case .auto:   return detectedNetwork == .cellular
-        }
-    }
-
-    // Real tunnel controls
-    @Published var smartRouting: Bool = true {
-        didSet {
-            UserDefaults.standard.set(smartRouting, forKey: "verge_smart_ru")
-            if isReady { pushRuntimeSettingsToTunnel() }
-        }
-    }
-    @Published var adBlock: Bool = true {
-        didSet {
-            UserDefaults.standard.set(adBlock, forKey: "verge_adblock")
-            if isReady { pushRuntimeSettingsToTunnel() }
-        }
-    }
-    @Published var cleanDns: Bool = true {
-        didSet {
-            UserDefaults.standard.set(cleanDns, forKey: "verge_clean_dns")
-            if isReady { Task { await savePreferencesOnly() } }
-        }
-    }
-
-    // Custom SOCKS5 Proxy over VPN
-    @Published var customProxyEnabled: Bool = false {
-        didSet {
-            UserDefaults.standard.set(customProxyEnabled, forKey: "verge_cproxy_enabled")
             if isReady {
                 pushRuntimeSettingsToTunnel()
                 syncWidgetSnapshot()
             }
         }
     }
+    @Published var detectedNetwork: DetectedNetworkKind = .wifi
+    @Published var mobileBypassActiveInTunnel: Bool = false
+    @Published var activeTunnelSni: String = ""
+    /// Empty string "" means Auto cascade (max.ru -> vk.com -> yandex.ru -> miranda-media.ru -> ozon.ru -> gosuslugi.ru)
+    @Published var mobileWhitelistSni: String = "" {
+        didSet {
+            guard oldValue != mobileWhitelistSni else { return }
+            UserDefaults.standard.set(mobileWhitelistSni, forKey: "verge_mobile_sni")
+            if isReady { pushRuntimeSettingsToTunnel() }
+        }
+    }
+
+    var isMobileBypassEffective: Bool {
+        // Unified Kestrel v6 Transport works identically on both 5G/LTE and Wi-Fi
+        return true
+    }
+
+    // Real tunnel controls
+    @Published var smartRouting: Bool = true {
+        didSet {
+            guard oldValue != smartRouting else { return }
+            UserDefaults.standard.set(smartRouting, forKey: "verge_smart_ru")
+            if isReady { pushRuntimeSettingsToTunnel() }
+        }
+    }
+    @Published var adBlock: Bool = true {
+        didSet {
+            guard oldValue != adBlock else { return }
+            UserDefaults.standard.set(adBlock, forKey: "verge_adblock")
+            if isReady { pushRuntimeSettingsToTunnel() }
+        }
+    }
+
+    // Custom SOCKS5 Proxy over VPN
+    @Published var customProxyEnabled: Bool = false {
+        didSet {
+            guard oldValue != customProxyEnabled else { return }
+            UserDefaults.standard.set(customProxyEnabled, forKey: "verge_cproxy_enabled")
+            customProxyFailCount = 0
+            lastCustomProxyFailNotified = 0
+            if isReady {
+                pushRuntimeSettingsToTunnel()
+                syncWidgetSnapshot()
+            }
+        }
+    }
+    @Published var customProxyFailCount: UInt64 = 0
     @Published var customProxyMode: CustomProxyMode = .ai {
         didSet {
+            guard oldValue != customProxyMode else { return }
             UserDefaults.standard.set(customProxyMode.rawValue, forKey: "verge_cproxy_mode")
             if isReady { pushRuntimeSettingsToTunnel() }
         }
@@ -193,6 +281,7 @@ final class VergeIOSEngine: ObservableObject {
     @Published var speedTestedLocation: String = ""
 
     private var isReady = false
+    private var isSceneActive = true
     private var liveKeys: LiveCryptoConfig?
     private var tunnelManager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
@@ -201,11 +290,24 @@ final class VergeIOSEngine: ObservableObject {
     private var telemetryTimer: Timer?
     private var autoPingTimer: Timer?
     private var toastTask: Task<Void, Never>?
+    private var connectTask: Task<Void, Never>?
     private var speedTask: Task<Void, Never>?
+    private var activeSpeedSessions: [URLSession] = []
 
     private var lastTxBytes: UInt64 = 0
     private var lastRxBytes: UInt64 = 0
+    private var lastCustomProxyFailNotified: UInt64 = 0
+    private var lastOriginDetectAt: TimeInterval = 0
     private var connectedDate: Date?
+    private var lastLiveActivityUpdate: TimeInterval = 0
+
+    private let userLiveConfigPath: String = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("Verge", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("live_config.json").path
+    }()
 
     #if canImport(ActivityKit)
     private var currentActivity: Activity<VergeTunnelActivityAttributes>?
@@ -213,6 +315,23 @@ final class VergeIOSEngine: ObservableObject {
 
     var l10n: L10n { L10n(lang: language) }
     var selectedNode: ServerNode { nodes[min(selectedNodeIndex, max(0, nodes.count - 1))] }
+
+    var appVersionShort: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.4.0"
+    }
+
+    var activeGlobeProjection: GlobeProjection {
+        if selectedNode.code == .jp { return .eurasia }
+        if selectedNode.code != .us {
+            switch originRegion {
+            case .ural, .siberia, .farEast, .centralAsia:
+                return .eurasia
+            default:
+                break
+            }
+        }
+        return .atlantic
+    }
 
     var formattedTimer: String {
         let h = elapsedSeconds / 3600
@@ -231,7 +350,7 @@ final class VergeIOSEngine: ObservableObject {
         guard hasValidCustomProxy else { return l10n.proxySubtitleOff }
         let modeText = customProxyMode == .all ? l10n.proxyModeAll : l10n.proxyModeAi
         if case .success(_, let country, _, _, let ping) = proxyCheckState {
-            return "\(country) · \(customProxyHost):\(customProxyPort) · \(ping) \(l10n.speedUnitMs) · \(modeText)"
+            return "\(country) · \(customProxyHost):\(customProxyPort) · \(ping) \(l10n.unitMs) · \(modeText)"
         }
         return "\(customProxyHost):\(customProxyPort) · \(modeText)"
     }
@@ -253,43 +372,32 @@ final class VergeIOSEngine: ObservableObject {
         if ud.object(forKey: "verge_adblock") != nil {
             self.adBlock = ud.bool(forKey: "verge_adblock")
         }
-        if ud.object(forKey: "verge_clean_dns") != nil {
-            self.cleanDns = ud.bool(forKey: "verge_clean_dns")
-        }
         if let rawMode = ud.string(forKey: "verge_net_mode"), let m = NetworkTransportMode(rawValue: rawMode) {
             self.networkMode = m
         }
-        if let savedSni = ud.string(forKey: "verge_mobile_sni"), !savedSni.isEmpty {
+        if let savedSni = ud.string(forKey: "verge_mobile_sni") {
             self.mobileWhitelistSni = savedSni
         }
 
         loadLiveKeys()
-
-        let srvHost = liveKeys?.server_ip ?? VergeSharedConstants.defaultServerHost
-        let srvPort = liveKeys?.server_port ?? VergeSharedConstants.defaultServerPort
-        let srvSni  = liveKeys?.sni ?? VergeSharedConstants.defaultSNI
-
-        self.nodes = [
-            ServerNode(
-                id: UUID(),
-                countryRu: "США", countryEn: "United States",
-                cityRu: "Нью-Йорк", cityEn: "New York",
-                ip: srvHost, port: srvPort, sni: srvSni,
-                code: .us, pingMs: 144, bars: 4,
-                mapPoint: CGPoint(x: 0.14, y: 0.76)
-            )
-        ]
-        self.pingHistory = [144]
-
+        rebuildNodesFromCurrentKeys(resetHistory: true)
         loadSavedCustomProxy()
 
-        if let expectedHash = liveKeys?.access_key_sha256?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           !expectedHash.isEmpty,
-           let saved = ud.string(forKey: Self.keyDefaultsStorage),
-           Self.sha256Hex(saved) == expectedHash {
-            self.activeKey = saved
-            self.isActivated = true
+        if let saved = ud.string(forKey: Self.keyDefaultsStorage) {
+            let effIP = liveKeys?.server_ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if FileManager.default.fileExists(atPath: userLiveConfigPath),
+               !effIP.isEmpty,
+               effIP != VergeSharedConstants.defaultServerHost,
+               saved.hasPrefix("VERGE-SELFHOST-") {
+                self.activeKey = saved
+                self.isActivated = true
+            } else if let expectedHash = liveKeys?.access_key_sha256?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !expectedHash.isEmpty,
+               Self.sha256Hex(saved) == expectedHash {
+                self.activeKey = saved
+                self.isActivated = true
+            }
         }
 
         isReady = true
@@ -298,9 +406,51 @@ final class VergeIOSEngine: ObservableObject {
         Task {
             await loadOrRefreshVPNManager()
             measureRealPings(silent: true)
-            detectApproximateOrigin()
+            // Detect user origin ONLY after VPN status is loaded, and only when disconnected
+            if self.state == .disconnected {
+                detectApproximateOrigin()
+            }
         }
         startAutoPingTimer()
+    }
+
+    // MARK: - Scene Phase Lifecycle (Saves battery: zero background IPC polling or auto-ping)
+
+    func handleScenePhaseChange(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            isSceneActive = true
+            startAppNetworkMonitor()
+            startAutoPingTimer()
+            Task {
+                await loadOrRefreshVPNManager()
+                if self.state == .connected {
+                    self.startTelemetryLoop()
+                    self.pollTunnelStats()
+                } else if self.state == .disconnected {
+                    self.detectApproximateOrigin()
+                }
+                if self.isActivated && !self.speedPhase.isRunning {
+                    self.measureRealPings(silent: true)
+                }
+            }
+
+        case .inactive:
+            break
+
+        case .background:
+            isSceneActive = false
+            stopTelemetryLoop()
+            stopAutoPingTimer()
+            appPathMonitor?.cancel()
+            appPathMonitor = nil
+            if state == .connected {
+                startOrUpdateLiveActivity(force: true)
+            }
+
+        @unknown default:
+            break
+        }
     }
 
     // MARK: - Haptics
@@ -325,10 +475,11 @@ final class VergeIOSEngine: ObservableObject {
 
     // MARK: - Toasts
 
-    func showToast(_ message: String, kind: ToastKind = .info, duration: Double = 3.2) {
+    func showToast(_ message: String, kind: ToastKind = .info, duration: Double = 3.2,
+                   actionTitle: String? = nil, actionId: String? = nil) {
         toastTask?.cancel()
         withAnimation(.spring(duration: 0.28, bounce: 0)) {
-            toast = StatusToast(message: message, kind: kind)
+            toast = StatusToast(message: message, kind: kind, actionTitle: actionTitle, actionId: actionId)
         }
         toastTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
@@ -341,15 +492,148 @@ final class VergeIOSEngine: ObservableObject {
         }
     }
 
-    // MARK: - Live Keys & Activation
+    func handleToastAction(_ actionId: String) {
+        if actionId == "disable_custom_proxy" {
+            hapticImpact(.light)
+            customProxyEnabled = false
+            withAnimation(.easeOut(duration: 0.2)) { toast = nil }
+        }
+    }
+
+    // MARK: - Live Keys, verge:// Self-Hosting & Activation
 
     private func loadLiveKeys() {
+        let userURL = URL(fileURLWithPath: userLiveConfigPath)
+        if let data = try? Data(contentsOf: userURL),
+           let cfg = try? JSONDecoder().decode(LiveCryptoConfig.self, from: data),
+           Self.isValidLiveConfig(cfg) {
+            self.liveKeys = cfg
+            return
+        }
         guard let url = Bundle.main.url(forResource: "live_config", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let cfg = try? JSONDecoder().decode(LiveCryptoConfig.self, from: data) else {
             return
         }
         self.liveKeys = cfg
+    }
+
+    private static func isHex64(_ s: String) -> Bool {
+        guard s.count == 64 else { return false }
+        return s.unicodeScalars.allSatisfy {
+            ($0.value >= 48 && $0.value <= 57) ||
+            ($0.value >= 65 && $0.value <= 70) ||
+            ($0.value >= 97 && $0.value <= 102)
+        }
+    }
+
+    private static func isValidLiveConfig(_ cfg: LiveCryptoConfig) -> Bool {
+        let ip = cfg.server_ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return isHex64(cfg.psk) && isHex64(cfg.srv_pub) && isHex64(cfg.cli_priv) &&
+               !ip.isEmpty && ip != VergeSharedConstants.defaultServerHost
+    }
+
+    /// Parses a self-hosted `verge://<base64url-json>` access link or raw JSON config (synced 1:1 with macOS)
+    private static func parseVergeConfigPayload(_ raw: String) -> LiveCryptoConfig? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let jsonData: Data?
+        if trimmed.lowercased().hasPrefix("verge://") {
+            let body = String(trimmed.dropFirst("verge://".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var b64 = body
+                .replacingOccurrences(of: "-", with: "+")
+                .replacingOccurrences(of: "_", with: "/")
+            let rem = b64.count % 4
+            if rem > 0 { b64 += String(repeating: "=", count: 4 - rem) }
+            jsonData = Data(base64Encoded: b64)
+        } else if trimmed.hasPrefix("{") && trimmed.hasSuffix("}") {
+            jsonData = trimmed.data(using: .utf8)
+        } else {
+            return nil
+        }
+
+        guard let data = jsonData,
+              let cfg = try? JSONDecoder().decode(LiveCryptoConfig.self, from: data),
+              isValidLiveConfig(cfg) else {
+            return nil
+        }
+        return cfg
+    }
+
+    private static func inferCountryAndCoords(countryRu: String, countryEn: String) -> (CountryCode, CGPoint, CGPoint) {
+        let s = "\(countryRu) \(countryEn)".lowercased()
+        if s.contains("япон") || s.contains("japan") || s.contains("tokyo") {
+            return (.jp, CGPoint(x: 0.922, y: 0.812), CGPoint(x: 0.922, y: 0.812))
+        }
+        if s.contains("герм") || s.contains("german") || s.contains("frankfurt") {
+            return (.de, CGPoint(x: 0.722, y: 0.678), CGPoint(x: 0.145, y: 0.696))
+        }
+        if s.contains("финл") || s.contains("finland") || s.contains("helsinki") {
+            return (.fi, CGPoint(x: 0.775, y: 0.596), CGPoint(x: 0.252, y: 0.606))
+        }
+        if s.contains("брит") || s.contains("united kingdom") || s.contains("london") || s.contains("uk") {
+            return (.gb, CGPoint(x: 0.656, y: 0.664), CGPoint(x: 0.092, y: 0.698))
+        }
+        if s.contains("швец") || s.contains("sweden") || s.contains("stockholm") {
+            return (.se, CGPoint(x: 0.748, y: 0.598), CGPoint(x: 0.228, y: 0.610))
+        }
+        return (.us, CGPoint(x: 0.194, y: 0.776), CGPoint(x: 0.068, y: 0.742))
+    }
+
+    private func rebuildNodesFromCurrentKeys(resetHistory: Bool) {
+        let srvHost = liveKeys?.server_ip?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effIP   = (srvHost?.isEmpty == false) ? srvHost! : VergeSharedConstants.defaultServerHost
+        let srvPort = liveKeys?.server_port ?? VergeSharedConstants.defaultServerPort
+        let srvSni  = (liveKeys?.sni?.isEmpty == false) ? liveKeys!.sni! : VergeSharedConstants.defaultSNI
+        let cRu     = liveKeys?.country_ru ?? "США"
+        let cEn     = liveKeys?.country_en ?? "United States"
+        let cityRu  = liveKeys?.city_ru ?? "Нью-Йорк"
+        let cityEn  = liveKeys?.city_en ?? "New York"
+        let (code, atlPt, eurPt) = Self.inferCountryAndCoords(countryRu: cRu, countryEn: cEn)
+
+        self.nodes = [
+            ServerNode(
+                id: UUID(),
+                countryRu: cRu, countryEn: cEn,
+                cityRu: cityRu, cityEn: cityEn,
+                ip: effIP, port: srvPort, sni: srvSni,
+                code: code, pingMs: 144, bars: 4,
+                atlanticPoint: atlPt,
+                eurasiaPoint: eurPt
+            )
+        ]
+        self.selectedNodeIndex = 0
+        if resetHistory {
+            self.pingHistory = []
+        }
+    }
+
+    private func applyNodeFromImportedConfig(_ cfg: LiveCryptoConfig) {
+        let effIP   = cfg.server_ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? VergeSharedConstants.defaultServerHost
+        let effPort = cfg.server_port ?? VergeSharedConstants.defaultServerPort
+        let effSni  = (cfg.sni?.isEmpty == false) ? cfg.sni! : VergeSharedConstants.defaultSNI
+        let cRu     = cfg.country_ru ?? "Свой сервер"
+        let cEn     = cfg.country_en ?? "Custom VPS"
+        let cityRu  = cfg.city_ru ?? effIP
+        let cityEn  = cfg.city_en ?? effIP
+        let (code, atlPt, eurPt) = Self.inferCountryAndCoords(countryRu: cRu, countryEn: cEn)
+
+        self.nodes = [
+            ServerNode(
+                id: UUID(),
+                countryRu: cRu, countryEn: cEn,
+                cityRu: cityRu, cityEn: cityEn,
+                ip: effIP, port: effPort, sni: effSni,
+                code: code, pingMs: 80, bars: 4,
+                atlanticPoint: atlPt,
+                eurasiaPoint: eurPt
+            )
+        ]
+        self.selectedNodeIndex = 0
+        self.pingHistory = []
+        measureRealPings(silent: true)
     }
 
     private static func sha256Hex(_ s: String) -> String {
@@ -388,8 +672,50 @@ final class VergeIOSEngine: ObservableObject {
         return true
     }
 
+    /// Handles 1-click `verge://...` links opened from Safari / Telegram / Files
+    func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "verge" else { return }
+        let raw = url.absoluteString
+        let wasActivated = isActivated
+        if state != .disconnected {
+            disconnect()
+        }
+        if activate(key: raw) {
+            if wasActivated {
+                showCelebration = false
+                isActivated = true
+                Task { await prepareVPNProfile(showToastOnResult: false) }
+                showToast(l10n.toastConfigImported, kind: .success)
+            }
+        } else {
+            showToast(l10n.invalidKey, kind: .warning)
+        }
+    }
+
     func activate(key raw: String) -> Bool {
-        let clean = Self.normalizeAccessKey(raw)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 1. Self-hosted verge:// link or raw JSON config (zero rebuild required!)
+        if !isPromoBuild, let imported = Self.parseVergeConfigPayload(trimmed) {
+            if let encoded = try? JSONEncoder().encode(imported) {
+                try? encoded.write(to: URL(fileURLWithPath: userLiveConfigPath), options: .atomic)
+                chmod(userLiveConfigPath, 0o600)
+            }
+            self.liveKeys = imported
+            applyNodeFromImportedConfig(imported)
+            let label = "VERGE-SELFHOST-\(imported.server_ip ?? "VPS")"
+            activeKey = label
+            UserDefaults.standard.set(label, forKey: Self.keyDefaultsStorage)
+            hapticNotification(.success)
+            syncWidgetSnapshot()
+            withAnimation(.spring(duration: 0.45, bounce: 0)) {
+                showCelebration = true
+            }
+            return true
+        }
+
+        // 2. Classic VRG-XXXX-XXXX-XXXX access key
+        let clean = Self.normalizeAccessKey(trimmed)
         if isPromoBuild {
             guard clean == Self.promoDemoKey || (clean.hasPrefix("VRG-") && clean.count >= 12) else {
                 hapticNotification(.error)
@@ -427,11 +753,19 @@ final class VergeIOSEngine: ObservableObject {
     func resetKey() {
         disconnect()
         UserDefaults.standard.removeObject(forKey: Self.keyDefaultsStorage)
+        if FileManager.default.fileExists(atPath: userLiveConfigPath) {
+            try? FileManager.default.removeItem(atPath: userLiveConfigPath)
+            liveKeys = nil
+            loadLiveKeys()
+            rebuildNodesFromCurrentKeys(resetHistory: true)
+            measureRealPings(silent: true)
+        }
         withAnimation(.spring(duration: 0.35, bounce: 0)) {
             isActivated = false
             showCelebration = false
             activeKey = ""
         }
+        syncWidgetSnapshot()
     }
 
     // MARK: - Alternate Home Screen App Icon
@@ -486,13 +820,17 @@ final class VergeIOSEngine: ObservableObject {
             self.connectedDate = connectedDate ?? Date()
             if prevState != .connected {
                 hapticNotification(.success)
-                showToast(l10n.toastConnected, kind: .success, duration: 2.6)
+                showToast("\(l10n.toastConnected) · \(selectedNode.country(language)), \(selectedNode.city(language))",
+                          kind: .success, duration: 2.6)
             }
             withAnimation(.spring(duration: 0.36, bounce: 0)) {
                 state = .connected
             }
-            startTelemetryLoop()
-            startOrUpdateLiveActivity()
+            if isSceneActive {
+                startTelemetryLoop()
+                pollTunnelStats()
+            }
+            startOrUpdateLiveActivity(force: true)
             syncWidgetSnapshot()
 
         case .connecting, .reasserting:
@@ -507,10 +845,14 @@ final class VergeIOSEngine: ObservableObject {
             withAnimation(.spring(duration: 0.28, bounce: 0)) {
                 state = .disconnected
                 elapsedSeconds = 0
-                uploadVal = 0; uploadUnit = "KB/S"
-                downloadVal = 0; downloadUnit = "KB/S"
+                uploadVal = 0; uploadIsMB = false
+                downloadVal = 0; downloadIsMB = false
                 activeConnsCount = 0
                 extensionMemoryMB = 0
+                tunnelPoolReady = 0
+                mobileBypassActiveInTunnel = false
+                activeTunnelSni = ""
+                customProxyFailCount = 0
             }
             syncWidgetSnapshot()
 
@@ -525,6 +867,8 @@ final class VergeIOSEngine: ObservableObject {
             let expectedBundleID = discoverPacketTunnelBundleID()
             if let existing = managers.first(where: {
                 ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == expectedBundleID
+            }) ?? managers.first(where: {
+                $0.localizedDescription == "Verge"
             }) ?? managers.first {
                 self.tunnelManager = existing
                 handleVPNStatusChange(existing.connection.status, connectedDate: existing.connection.connectedDate)
@@ -537,6 +881,7 @@ final class VergeIOSEngine: ObservableObject {
     private func buildCurrentTunnelConfig() -> VergeTunnelConfig? {
         guard let keys = liveKeys else { return nil }
         let node = selectedNode
+        guard !node.ip.isEmpty, node.ip != VergeSharedConstants.defaultServerHost else { return nil }
         let cPort = Int(customProxyPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         return VergeTunnelConfig(
             serverHost: node.ip,
@@ -547,7 +892,7 @@ final class VergeIOSEngine: ObservableObject {
             cliPriv: keys.cli_priv,
             splitRu: smartRouting,
             adBlock: adBlock,
-            cleanDns: cleanDns,
+            cleanDns: true,
             customProxyEnabled: customProxyEnabled && hasValidCustomProxy,
             customProxyMode: customProxyMode.rawValue,
             customProxyHost: customProxyHost.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -563,6 +908,7 @@ final class VergeIOSEngine: ObservableObject {
     }
 
     private func startAppNetworkMonitor() {
+        guard appPathMonitor == nil else { return }
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let kind: DetectedNetworkKind = {
@@ -604,10 +950,25 @@ final class VergeIOSEngine: ObservableObject {
         manager.isOnDemandEnabled = false
     }
 
+    private func friendlyVPNErrorMessage(_ error: Error) -> String {
+        let nsErr = error as NSError
+        if nsErr.domain == NEVPNErrorDomain {
+            switch NEVPNError.Code(rawValue: nsErr.code) {
+            case .configurationReadWriteFailed:
+                return l10n.toastNeedCertNE
+            case .configurationInvalid, .configurationDisabled:
+                return l10n.toastConnectFail
+            default:
+                return l10n.toastConnectFail
+            }
+        }
+        return l10n.toastConnectFail
+    }
+
     @discardableResult
     func prepareVPNProfile(showToastOnResult: Bool = true) async -> NETunnelProviderManager? {
         guard let cfg = buildCurrentTunnelConfig() else {
-            if showToastOnResult { showToast(l10n.toastConnectFail, kind: .warning) }
+            if showToastOnResult { showToast(l10n.toastMissingConfig, kind: .warning) }
             return nil
         }
 
@@ -616,7 +977,12 @@ final class VergeIOSEngine: ObservableObject {
             manager = existing
         } else {
             let loaded = (try? await NETunnelProviderManager.loadAllFromPreferences()) ?? []
-            manager = loaded.first ?? NETunnelProviderManager()
+            let expectedBundleID = discoverPacketTunnelBundleID()
+            manager = loaded.first(where: {
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == expectedBundleID
+            }) ?? loaded.first(where: {
+                $0.localizedDescription == "Verge"
+            }) ?? loaded.first ?? NETunnelProviderManager()
         }
 
         configureManager(manager, with: cfg)
@@ -630,12 +996,7 @@ final class VergeIOSEngine: ObservableObject {
             }
             return manager
         } catch {
-            let nsErr = error as NSError
-            if nsErr.domain == NEVPNErrorDomain && nsErr.code == NEVPNError.configurationReadWriteFailed.rawValue {
-                showToast(l10n.toastNeedCertNE, kind: .warning, duration: 4.2)
-            } else if showToastOnResult {
-                showToast(l10n.toastConnectFail, kind: .warning)
-            }
+            showToast(friendlyVPNErrorMessage(error), kind: .warning, duration: 4.2)
             return nil
         }
     }
@@ -658,38 +1019,55 @@ final class VergeIOSEngine: ObservableObject {
     }
 
     func startConnect() {
+        connectTask?.cancel()
+
+        guard buildCurrentTunnelConfig() != nil else {
+            hapticNotification(.error)
+            showToast(l10n.toastMissingConfig, kind: .warning, duration: 4.0)
+            return
+        }
+
         withAnimation(.spring(duration: 0.28, bounce: 0)) {
             state = .connecting
             elapsedSeconds = 0
-            uploadVal = 0; uploadUnit = "KB/S"
-            downloadVal = 0; downloadUnit = "KB/S"
+            uploadVal = 0; uploadIsMB = false
+            downloadVal = 0; downloadIsMB = false
             blockedAdsCount = 0
             vpnConnsCount = 0
             directConnsCount = 0
             activeConnsCount = 0
+            tunnelPoolReady = 0
+            customProxyFailCount = 0
             downHistory = Array(repeating: 0.08, count: 22)
             upHistory = Array(repeating: 0.08, count: 22)
         }
         lastTxBytes = 0
         lastRxBytes = 0
+        lastCustomProxyFailNotified = 0
 
-        Task {
-            guard let manager = await prepareVPNProfile(showToastOnResult: false) else {
-                hapticNotification(.error)
+        connectTask = Task { [weak self] in
+            guard let self else { return }
+            guard let manager = await self.prepareVPNProfile(showToastOnResult: false) else {
+                guard !Task.isCancelled else { return }
+                self.hapticNotification(.error)
                 withAnimation(.easeOut(duration: 0.2)) { self.state = .disconnected }
                 return
             }
+            guard !Task.isCancelled else { return }
             do {
                 try manager.connection.startVPNTunnel()
             } catch {
-                hapticNotification(.error)
-                showToast(l10n.toastConnectFail, kind: .warning, duration: 4.0)
+                guard !Task.isCancelled else { return }
+                self.hapticNotification(.error)
+                self.showToast(self.friendlyVPNErrorMessage(error), kind: .warning, duration: 4.0)
                 withAnimation(.easeOut(duration: 0.2)) { self.state = .disconnected }
             }
         }
     }
 
     func disconnect() {
+        connectTask?.cancel()
+        connectTask = nil
         stopSpeedTest()
         if let manager = tunnelManager {
             if manager.isOnDemandEnabled {
@@ -703,10 +1081,14 @@ final class VergeIOSEngine: ObservableObject {
         withAnimation(.spring(duration: 0.28, bounce: 0)) {
             state = .disconnected
             elapsedSeconds = 0
-            uploadVal = 0; uploadUnit = "KB/S"
-            downloadVal = 0; downloadUnit = "KB/S"
+            uploadVal = 0; uploadIsMB = false
+            downloadVal = 0; downloadIsMB = false
             activeConnsCount = 0
             extensionMemoryMB = 0
+            tunnelPoolReady = 0
+            mobileBypassActiveInTunnel = false
+            activeTunnelSni = ""
+            customProxyFailCount = 0
         }
         syncWidgetSnapshot()
     }
@@ -732,10 +1114,30 @@ final class VergeIOSEngine: ObservableObject {
             mobileWhitelistSni: mobileWhitelistSni
         )
         guard let data = try? JSONEncoder().encode(req) else { return }
-        try? session.sendProviderMessage(data) { _ in }
+        try? session.sendProviderMessage(data) { [weak self] _ in
+            Task { @MainActor in
+                self?.pollTunnelStats()
+            }
+        }
+    }
+
+    func resetTunnelPool() {
+        hapticImpact(.medium)
+        guard state == .connected,
+              let session = tunnelManager?.connection as? NETunnelProviderSession,
+              let payload = try? JSONEncoder().encode(TunnelIPCRequest(action: .resetPool)) else { return }
+        try? session.sendProviderMessage(payload) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.hapticNotification(.success)
+                self.showToast(self.l10n.diagResetToast, kind: .success, duration: 2.4)
+                self.pollTunnelStats()
+            }
+        }
     }
 
     private func startTelemetryLoop() {
+        guard isSceneActive else { return }
         telemetryTimer?.invalidate()
         telemetryTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -750,7 +1152,7 @@ final class VergeIOSEngine: ObservableObject {
     }
 
     private func pollTunnelStats() {
-        guard state == .connected else { return }
+        guard state == .connected, isSceneActive else { return }
         if let since = connectedDate {
             elapsedSeconds = max(0, Int(Date().timeIntervalSince(since)))
         } else {
@@ -764,10 +1166,14 @@ final class VergeIOSEngine: ObservableObject {
             guard let self, let data,
                   let st = try? JSONDecoder().decode(TunnelIPCStatsResponse.self, from: data) else { return }
             Task { @MainActor in
+                guard self.state == .connected else { return }
                 let dTx = st.txBytes >= self.lastTxBytes ? (st.txBytes - self.lastTxBytes) : 0
                 let dRx = st.rxBytes >= self.lastRxBytes ? (st.rxBytes - self.lastRxBytes) : 0
                 self.lastTxBytes = st.txBytes
                 self.lastRxBytes = st.rxBytes
+
+                let prevBypass = self.mobileBypassActiveInTunnel
+                let prevSni = self.activeTunnelSni
 
                 self.blockedAdsCount = st.blockedAds
                 self.vpnConnsCount = st.vpnConns
@@ -776,8 +1182,22 @@ final class VergeIOSEngine: ObservableObject {
                 self.activeBindInterface = st.bindInterface
                 self.extensionMemoryMB = Double(st.memoryFootprintBytes) / (1024.0 * 1024.0)
                 self.mobileBypassActiveInTunnel = st.mobileBypassActive
+                self.tunnelPoolReady = Int(st.poolReady)
+                self.tunnelDnsMode = st.dnsMode
+                self.customProxyFailCount = st.customProxyFail
                 if !st.activeSni.isEmpty {
                     self.activeTunnelSni = st.activeSni
+                }
+                if self.customProxyEnabled && self.hasValidCustomProxy &&
+                   st.customProxyFail >= self.lastCustomProxyFailNotified + 2 {
+                    self.lastCustomProxyFailNotified = st.customProxyFail
+                    self.showToast(
+                        self.l10n.toastCustomProxyFail,
+                        kind: .warning,
+                        duration: 6.5,
+                        actionTitle: self.l10n.toastDisableProxyBtn,
+                        actionId: "disable_custom_proxy"
+                    )
                 }
                 if let net = DetectedNetworkKind(rawValue: st.detectedNetwork), net != .other {
                     self.detectedNetwork = net
@@ -786,37 +1206,50 @@ final class VergeIOSEngine: ObservableObject {
                     self.connectedDate = Date(timeIntervalSince1970: st.connectedSince)
                 }
 
-                let (uVal, uUnit) = Self.formatRate(dTx)
-                let (dVal, dUnit) = Self.formatRate(dRx)
+                let (uVal, uMB) = Self.formatRate(dTx)
+                let (dVal, dMB) = Self.formatRate(dRx)
                 withAnimation(.easeOut(duration: 0.25)) {
-                    self.uploadVal = uVal; self.uploadUnit = uUnit
-                    self.downloadVal = dVal; self.downloadUnit = dUnit
+                    self.uploadVal = uVal; self.uploadIsMB = uMB
+                    self.downloadVal = dVal; self.downloadIsMB = dMB
                     self.upHistory.removeFirst()
                     self.upHistory.append(min(0.95, max(0.08, Double(dTx) / 1_200_000.0)))
                     self.downHistory.removeFirst()
                     self.downHistory.append(min(0.95, max(0.08, Double(dRx) / 5_000_000.0)))
                 }
 
-                if self.elapsedSeconds % 5 == 0 {
-                    self.startOrUpdateLiveActivity()
+                // Update Live Activity at most every 10s or when bypass/SNI changes (never spam WidgetKit budget!)
+                let now = Date().timeIntervalSinceReferenceDate
+                if prevBypass != self.mobileBypassActiveInTunnel || prevSni != self.activeTunnelSni {
+                    self.startOrUpdateLiveActivity(force: true)
                     self.syncWidgetSnapshot()
+                } else if now - self.lastLiveActivityUpdate >= 10.0 {
+                    self.startOrUpdateLiveActivity(force: false)
                 }
             }
         }
     }
 
-    private static func formatRate(_ bytesPerSec: UInt64) -> (Int, String) {
+    private static func formatRate(_ bytesPerSec: UInt64) -> (Int, Bool) {
         if bytesPerSec >= 1_048_576 {
-            return (Int(bytesPerSec / 1_048_576), "MB/S")
+            return (Int(bytesPerSec / 1_048_576), true)
         }
-        return (Int(bytesPerSec / 1024), "KB/S")
+        return (Int(bytesPerSec / 1024), false)
     }
 
-    // MARK: - Live Activity (Dynamic Island + Lock Screen) & Widget Snapshot
+    // MARK: - Live Activity (Dynamic Island + Lock Screen) & Widget / Control Center Sync
 
-    private func startOrUpdateLiveActivity() {
+    private func startOrUpdateLiveActivity(force: Bool = false) {
         #if canImport(ActivityKit)
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        if !force && (now - lastLiveActivityUpdate) < 8.0 { return }
+        lastLiveActivityUpdate = now
+
+        // Re-adopt existing Live Activity after app relaunch to prevent duplicates
+        if currentActivity == nil {
+            currentActivity = Activity<VergeTunnelActivityAttributes>.activities.first
+        }
+
         let node = selectedNode
         let proxyLabel: String? = (customProxyEnabled && hasValidCustomProxy) ? l10n.proxyBadge : nil
         let contentState = VergeTunnelActivityAttributes.ContentState(
@@ -826,7 +1259,9 @@ final class VergeIOSEngine: ObservableObject {
             customProxyLabel: proxyLabel,
             downloadText: "\(downloadVal) \(downloadUnit)",
             uploadText: "\(uploadVal) \(uploadUnit)",
-            blockedAds: blockedAdsCount
+            blockedAds: blockedAdsCount,
+            mobileBypassActive: isMobileBypassEffective,
+            activeSni: activeTunnelSni
         )
 
         if let act = currentActivity {
@@ -837,7 +1272,8 @@ final class VergeIOSEngine: ObservableObject {
             let attrs = VergeTunnelActivityAttributes(
                 serverCountry: node.country(language),
                 serverCity: node.city(language),
-                themeRaw: theme.rawValue
+                themeRaw: theme.rawValue,
+                langRaw: language.rawValue
             )
             currentActivity = try? Activity.request(
                 attributes: attrs,
@@ -850,19 +1286,24 @@ final class VergeIOSEngine: ObservableObject {
 
     private func endLiveActivity() {
         #if canImport(ActivityKit)
-        guard let act = currentActivity else { return }
+        let all = Activity<VergeTunnelActivityAttributes>.activities
         currentActivity = nil
+        guard !all.isEmpty else { return }
         let finalState = VergeTunnelActivityAttributes.ContentState(
             isConnected: false,
             connectedSince: Date(),
             pingMs: selectedNode.pingMs,
             customProxyLabel: nil,
-            downloadText: "0 KB/S",
-            uploadText: "0 KB/S",
-            blockedAds: blockedAdsCount
+            downloadText: "0 \(l10n.unitKBps)",
+            uploadText: "0 \(l10n.unitKBps)",
+            blockedAds: blockedAdsCount,
+            mobileBypassActive: false,
+            activeSni: ""
         )
         Task {
-            await act.end(ActivityContent(state: finalState, staleDate: nil), dismissalPolicy: .immediate)
+            for act in all {
+                await act.end(ActivityContent(state: finalState, staleDate: nil), dismissalPolicy: .immediate)
+            }
         }
         #endif
     }
@@ -878,11 +1319,16 @@ final class VergeIOSEngine: ObservableObject {
             langRaw: language.rawValue,
             connectedSince: connectedDate?.timeIntervalSince1970 ?? 0,
             customProxyActive: customProxyEnabled && hasValidCustomProxy,
-            blockedAds: blockedAdsCount
+            blockedAds: blockedAdsCount,
+            mobileBypassActive: isMobileBypassEffective,
+            activeSni: activeTunnelSni
         )
         snap.save()
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
+        if #available(iOS 18.0, *) {
+            ControlCenter.shared.reloadAllControls()
+        }
         #endif
     }
 
@@ -915,8 +1361,11 @@ final class VergeIOSEngine: ObservableObject {
         ud.set(u, forKey: "verge_cproxy_user")
         ud.set(pw, forKey: "verge_cproxy_pass")
         customProxyMode = mode
+        customProxyFailCount = 0
+        lastCustomProxyFailNotified = 0
         customProxyEnabled = enable && hasValidCustomProxy
         pushRuntimeSettingsToTunnel()
+        syncWidgetSnapshot()
         hapticNotification(.success)
         showToast(l10n.toastProxySaved, kind: .success)
     }
@@ -934,6 +1383,7 @@ final class VergeIOSEngine: ObservableObject {
         ud.removeObject(forKey: "verge_cproxy_pass")
         customProxyEnabled = false
         pushRuntimeSettingsToTunnel()
+        syncWidgetSnapshot()
     }
 
     func testCustomProxy(host: String, port: String, user: String, pass: String) {
@@ -1013,7 +1463,6 @@ final class VergeIOSEngine: ObservableObject {
             return buf
         }
 
-        // Greeting
         let greet: [UInt8] = user.isEmpty ? [0x05, 0x01, 0x00] : [0x05, 0x02, 0x00, 0x02]
         guard writeAll(greet), let mrep = readExact(2), mrep[0] == 0x05 else { return nil }
 
@@ -1026,7 +1475,6 @@ final class VergeIOSEngine: ObservableObject {
             return nil
         }
 
-        // CONNECT targetHost:targetPort
         let hb = Array(targetHost.utf8)
         guard hb.count <= 255 else { return nil }
         let creq: [UInt8] = [0x05, 0x01, 0x00, 0x03, UInt8(hb.count)] + hb + [UInt8(targetPort >> 8), UInt8(targetPort & 0xFF)]
@@ -1039,7 +1487,6 @@ final class VergeIOSEngine: ObservableObject {
         default: return nil
         }
 
-        // HTTP/1.1 GET
         let httpReq = "GET \(path) HTTP/1.1\r\nHost: \(targetHost)\r\nConnection: close\r\n\r\n"
         guard writeAll(Array(httpReq.utf8)) else { return nil }
 
@@ -1056,33 +1503,69 @@ final class VergeIOSEngine: ObservableObject {
         return body.data(using: .utf8)
     }
 
-    // MARK: - Origin Detection & Real TCP Ping
+    // MARK: - Background Origin Detection (12 Regions, only when disconnected, ipwho.is -> get.geojs.io)
 
-    func detectApproximateOrigin() {
+    func detectApproximateOrigin(force: Bool = false) {
+        guard state == .disconnected else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        if !force && lastOriginDetectAt > 0 && (now - lastOriginDetectAt) < 300.0 {
+            return
+        }
+        lastOriginDetectAt = now
         Task {
-            guard let url = URL(string: "https://ipwho.is/") else { return }
-            var req = URLRequest(url: url, timeoutInterval: 3.5)
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            do {
-                let (data, _) = try await URLSession.shared.data(for: req)
-                if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let lat = json["latitude"] as? Double,
-                   let lon = json["longitude"] as? Double {
-                    let mapped = Self.bucketRegion(lat: lat, lon: lon)
-                    await MainActor.run { self.originRegion = mapped }
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.connectionProxyDictionary = [:]
+            cfg.timeoutIntervalForRequest = 3.5
+            cfg.timeoutIntervalForResource = 4.5
+            let session = URLSession(configuration: cfg)
+            defer { session.invalidateAndCancel() }
+
+            let endpoints = ["https://ipwho.is/", "https://get.geojs.io/v1/ip/geo.json"]
+            for rawUrl in endpoints {
+                guard let url = URL(string: rawUrl) else { continue }
+                var req = URLRequest(url: url, timeoutInterval: 3.5)
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                do {
+                    let (data, _) = try await session.data(for: req)
+                    if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        let lat: Double? = (json["latitude"] as? Double)
+                            ?? (json["latitude"] as? String).flatMap(Double.init)
+                        let lon: Double? = (json["longitude"] as? Double)
+                            ?? (json["longitude"] as? String).flatMap(Double.init)
+                        if let lat, let lon {
+                            let mapped = Self.bucketRegion(lat: lat, lon: lon)
+                            await MainActor.run {
+                                guard self.state == .disconnected else { return }
+                                self.originRegion = mapped
+                            }
+                            return
+                        }
+                    }
+                } catch {
+                    continue
                 }
-            } catch {}
+            }
         }
     }
 
+    /// 12-region bucketing synced 1:1 with macOS KestrelEngine
     private static func bucketRegion(lat: Double, lon: Double) -> OriginRegion {
-        if lat >= 43.8 && lat <= 46.8 && lon >= 31.5 && lon <= 37.5 { return .crimea }
-        if lat >= 58.0 && lat <= 61.5 && lon >= 27.5 && lon <= 33.5 { return .spb }
-        if lat >= 53.5 && lat <= 58.0 && lon >= 34.0 && lon <= 42.0 { return .moscow }
-        if lat >= 49.5 && lat <= 60.5 && lon >= -8.5 && lon <= 2.5  { return .uk }
-        if lat >= 45.0 && lat <= 55.5 && lon >= 3.0 && lon <= 18.0  { return .germany }
+        if lon < -30.0 { return .usa }
+        if lat >= 44.0 && lat <= 46.6 && lon >= 32.0 && lon <= 36.8 { return .crimea }
+        if lat >= 42.5 && lat <= 48.5 && lon >= 36.8 && lon <= 45.5 { return .southRu }
+        if lat >= 36.0 && lat <= 42.5 && lon >= 26.0 && lon <= 45.0 { return .turkey }
+        if lat >= 58.0 && lat <= 62.5 && lon >= 27.0 && lon <= 34.5 { return .spb }
+        if lat >= 52.0 && lat <= 58.5 && lon >= 33.5 && lon <= 46.0 { return .moscow }
+        if lat >= 49.5 && lat <= 60.5 && lon >= -10.5 && lon <= 2.5 { return .uk }
+        if lat >= 42.0 && lat <= 56.5 && lon >= 2.5 && lon <= 26.0  { return .germany }
+        if lat >= 40.0 && lat <= 52.0 && lon >= 46.5 && lon <= 88.0 { return .centralAsia }
+        if lat >= 52.0 && lat <= 68.0 && lon >= 46.0 && lon <= 68.0 { return .ural }
+        if lat >= 42.0 && lat <= 68.0 && lon >= 115.0 && lon <= 165.0 { return .farEast }
+        if lat >= 50.0 && lat <= 72.0 && lon >= 68.0 && lon <= 115.0 { return .siberia }
         return .moscow
     }
+
+    // MARK: - Native Non-Blocking TCP Ping
 
     private nonisolated static func tcpPingMs(host: String, port: UInt16, timeoutMs: Int32 = 1800) -> Int? {
         var hints = addrinfo()
@@ -1147,16 +1630,22 @@ final class VergeIOSEngine: ObservableObject {
     }
 
     private func startAutoPingTimer() {
+        guard isSceneActive else { return }
         autoPingTimer?.invalidate()
         autoPingTimer = Timer.scheduledTimer(withTimeInterval: 8.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.isActivated, !self.speedPhase.isRunning, !self.isRefreshingPings else { return }
+                guard let self, self.isSceneActive, self.isActivated, !self.speedPhase.isRunning, !self.isRefreshingPings else { return }
                 self.measureRealPings(silent: true)
             }
         }
     }
 
-    // MARK: - Honest Speed Test (Cloudflare + Hetzner US fallback)
+    private func stopAutoPingTimer() {
+        autoPingTimer?.invalidate()
+        autoPingTimer = nil
+    }
+
+    // MARK: - Honest High-Efficiency Speed Test (Chunked URLSessionDataDelegate, Zero Leaks)
 
     func toggleSpeedTest() {
         hapticImpact(.light)
@@ -1170,6 +1659,10 @@ final class VergeIOSEngine: ObservableObject {
     func stopSpeedTest() {
         speedTask?.cancel()
         speedTask = nil
+        for s in activeSpeedSessions {
+            s.invalidateAndCancel()
+        }
+        activeSpeedSessions.removeAll()
         if speedPhase.isRunning {
             withAnimation(.easeOut(duration: 0.24)) {
                 speedPhase = (speedDownMbps != nil || speedPingMs != nil) ? .done : .idle
@@ -1179,7 +1672,7 @@ final class VergeIOSEngine: ObservableObject {
     }
 
     func startSpeedTest() {
-        speedTask?.cancel()
+        stopSpeedTest()
         let viaVerge = (state == .connected)
         let locLabel = viaVerge ? "\(selectedNode.country(language)), \(selectedNode.city(language))" : ""
 
@@ -1200,38 +1693,70 @@ final class VergeIOSEngine: ObservableObject {
         }
     }
 
-    private func makeSpeedSession(delegate: URLSessionDelegate? = nil) -> URLSession {
+    private func makeSpeedSession(delegate: URLSessionDelegate? = nil, timeout: TimeInterval = 8) -> URLSession {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         cfg.urlCache = nil
-        cfg.timeoutIntervalForRequest = 10
-        cfg.timeoutIntervalForResource = 12
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = timeout + 3
         cfg.httpMaximumConnectionsPerHost = 6
         cfg.httpAdditionalHeaders = [
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         ]
-        return URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+        let sess = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+        activeSpeedSessions.append(sess)
+        return sess
     }
 
     private func runLiveSpeedTest() async {
         let collector = PingMetricsCollector()
-        let pingSession = makeSpeedSession(delegate: collector)
-        let session = makeSpeedSession()
+        let pingSession = makeSpeedSession(delegate: collector, timeout: 3.5)
+        let fallbackDownURL = URL(string: "https://ash-speed.hetzner.com/100MB.bin")
+        let downCollector = SpeedDownloadCollector(fallbackURL: fallbackDownURL)
+        let downSession = makeSpeedSession(delegate: downCollector, timeout: 8.5)
+        downCollector.attach(session: downSession)
+        let upSession = makeSpeedSession(timeout: 7.5)
+
         defer {
             pingSession.invalidateAndCancel()
-            session.invalidateAndCancel()
+            downSession.invalidateAndCancel()
+            upSession.invalidateAndCancel()
+            activeSpeedSessions.removeAll { $0 === pingSession || $0 === downSession || $0 === upSession }
         }
 
-        // Phase 1: 1-RTT HTTP Ping
-        if let pingURL = URL(string: "https://speed.cloudflare.com/__down?bytes=0") {
+        // Phase 1: 1-RTT HTTP Ping (Cloudflare with gstatic fallback for restricted cellular links)
+        let pingCandidates = [
+            "https://speed.cloudflare.com/__down?bytes=0",
+            "https://cp.cloudflare.com/generate_204",
+            "https://www.gstatic.com/generate_204"
+        ]
+        var activePingURL: URL? = nil
+        for raw in pingCandidates {
+            guard !Task.isCancelled, let u = URL(string: raw) else { break }
+            var req = URLRequest(url: u)
+            req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            if raw.contains("cloudflare") {
+                req.setValue("https://speed.cloudflare.com/", forHTTPHeaderField: "Referer")
+            }
+            if let (_, resp) = try? await pingSession.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                activePingURL = u
+                if let med = collector.medianMs() {
+                    withAnimation(.easeOut(duration: 0.14)) { self.speedPingMs = med }
+                }
+                break
+            }
+        }
+        if let pingURL = activePingURL {
             var pingReq = URLRequest(url: pingURL)
             pingReq.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            pingReq.setValue("https://speed.cloudflare.com/", forHTTPHeaderField: "Referer")
-            _ = try? await pingSession.data(for: pingReq)
-            for _ in 0..<4 {
+            if pingURL.host?.contains("cloudflare") == true {
+                pingReq.setValue("https://speed.cloudflare.com/", forHTTPHeaderField: "Referer")
+            }
+            for _ in 0..<3 {
                 guard !Task.isCancelled else { return }
                 if let (_, resp) = try? await pingSession.data(for: pingReq),
-                   let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                    let med = collector.medianMs() {
                     withAnimation(.easeOut(duration: 0.14)) {
                         self.speedPingMs = med
@@ -1242,60 +1767,22 @@ final class VergeIOSEngine: ObservableObject {
         }
         guard !Task.isCancelled else { return }
 
-        // Phase 2: 3-stream Download (Cloudflare + Hetzner US fallback)
+        // Phase 2: 3-stream chunked Download (URLSessionDataDelegate - zero 1-byte overhead)
         withAnimation(.easeOut(duration: 0.2)) {
             self.speedPhase = .download
             self.speedGaugeMbps = 0
         }
 
-        final class ByteCounter: @unchecked Sendable {
-            private let lock = NSLock()
-            private var total: Int64 = 0
-            func add(_ n: Int64) { lock.lock(); total += n; lock.unlock() }
-            func value() -> Int64 { lock.lock(); let v = total; lock.unlock(); return v }
-        }
-
-        let downCounter = ByteCounter()
         let downStart = CFAbsoluteTimeGetCurrent()
         let cfDownURL = URL(string: "https://speed.cloudflare.com/__down?bytes=25000000")!
-        let fallbackDownURL = URL(string: "https://ash-speed.hetzner.com/100MB.bin")!
-
-        let workers: [Task<Void, Never>] = (0..<3).map { _ in
-            Task.detached(priority: .userInitiated) {
-                var req = URLRequest(url: cfDownURL)
-                req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-                req.setValue("https://speed.cloudflare.com/", forHTTPHeaderField: "Referer")
-
-                func stream(_ request: URLRequest) async -> Bool {
-                    do {
-                        let (bytes, resp) = try await session.bytes(for: request)
-                        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                            return false
-                        }
-                        var chunkCount: Int64 = 0
-                        for try await _ in bytes {
-                            if Task.isCancelled { break }
-                            chunkCount += 1
-                            if chunkCount >= 16384 {
-                                downCounter.add(chunkCount)
-                                chunkCount = 0
-                            }
-                        }
-                        if chunkCount > 0 { downCounter.add(chunkCount) }
-                        return true
-                    } catch {
-                        return false
-                    }
-                }
-
-                let ok = await stream(req)
-                if !ok && !Task.isCancelled {
-                    var fbReq = URLRequest(url: fallbackDownURL)
-                    fbReq.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-                    fbReq.setValue("bytes=0-24999999", forHTTPHeaderField: "Range")
-                    _ = await stream(fbReq)
-                }
-            }
+        var downTasks: [URLSessionDataTask] = []
+        for _ in 0..<3 {
+            var req = URLRequest(url: cfDownURL)
+            req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            req.setValue("https://speed.cloudflare.com/", forHTTPHeaderField: "Referer")
+            let t = downSession.dataTask(with: req)
+            downTasks.append(t)
+            t.resume()
         }
 
         var downSamples: [Double] = []
@@ -1307,12 +1794,12 @@ final class VergeIOSEngine: ObservableObject {
 
         for tick in 1...38 {
             guard !Task.isCancelled else {
-                workers.forEach { $0.cancel() }
+                downTasks.forEach { $0.cancel() }
                 return
             }
             try? await Task.sleep(nanoseconds: 105_000_000)
             let now = CFAbsoluteTimeGetCurrent()
-            let cur = downCounter.value()
+            let cur = downCollector.value()
             let dt = max(0.05, now - prevTime)
             let instMbps = Double(cur - prevBytes) * 8.0 / dt / 1_000_000.0
             prevBytes = cur
@@ -1334,22 +1821,32 @@ final class VergeIOSEngine: ObservableObject {
                 self.speedDownSamples = downSamples
             }
         }
-        workers.forEach { $0.cancel() }
+        downTasks.forEach { $0.cancel() }
+        downSession.invalidateAndCancel()
 
         let finalDownTime = CFAbsoluteTimeGetCurrent()
-        let finalDownBytes = downCounter.value()
-        let avgDown: Double = {
-            if steadyStartTime > 0 && finalDownTime > steadyStartTime + 0.5 && finalDownBytes > steadyStartBytes {
-                return Double(finalDownBytes - steadyStartBytes) * 8.0 / (finalDownTime - steadyStartTime) / 1_000_000.0
+        let finalDownBytes = downCollector.value()
+        if finalDownBytes > 0 {
+            let avgDown: Double = {
+                if steadyStartTime > 0 && finalDownTime > steadyStartTime + 0.5 && finalDownBytes > steadyStartBytes {
+                    return Double(finalDownBytes - steadyStartBytes) * 8.0 / (finalDownTime - steadyStartTime) / 1_000_000.0
+                }
+                return Double(finalDownBytes) * 8.0 / max(0.2, finalDownTime - downStart) / 1_000_000.0
+            }()
+            withAnimation(.easeOut(duration: 0.2)) {
+                self.speedDownMbps = avgDown
             }
-            return Double(finalDownBytes) * 8.0 / max(0.2, finalDownTime - downStart) / 1_000_000.0
-        }()
-        withAnimation(.easeOut(duration: 0.2)) {
-            self.speedDownMbps = avgDown
+        } else if self.speedPingMs == nil {
+            showToast(l10n.speedFailedToast, kind: .warning)
+            withAnimation(.easeOut(duration: 0.24)) {
+                self.speedPhase = .idle
+                self.speedGaugeMbps = 0
+            }
+            return
         }
         guard !Task.isCancelled else { return }
 
-        // Phase 3: Upload
+        // Phase 3: Upload (512 KB chunks - responsive on both Wi-Fi and LTE/5G)
         withAnimation(.easeOut(duration: 0.2)) {
             self.speedPhase = .upload
             self.speedGaugeMbps = 0
@@ -1357,13 +1854,13 @@ final class VergeIOSEngine: ObservableObject {
         try? await Task.sleep(nanoseconds: 140_000_000)
 
         let upURL = URL(string: "https://speed.cloudflare.com/__up")!
-        let payload = Data(repeating: 0x5A, count: 1_048_576)
+        let payload = Data(repeating: 0x5A, count: 524_288)
         var upSamples: [Double] = []
         var upRates: [Double] = []
         var smoothUp: Double = 0
         let upDeadline = CFAbsoluteTimeGetCurrent() + 3.6
 
-        for _ in 0..<7 {
+        for _ in 0..<8 {
             guard !Task.isCancelled && CFAbsoluteTimeGetCurrent() < upDeadline else { break }
             var req = URLRequest(url: upURL)
             req.httpMethod = "POST"
@@ -1371,9 +1868,9 @@ final class VergeIOSEngine: ObservableObject {
             req.setValue("https://speed.cloudflare.com/", forHTTPHeaderField: "Referer")
             let t0 = CFAbsoluteTimeGetCurrent()
             do {
-                let (_, resp) = try await session.upload(for: req, from: payload)
-                if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
-                    let dt = max(0.04, CFAbsoluteTimeGetCurrent() - t0)
+                let (_, resp) = try await upSession.upload(for: req, from: payload)
+                if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    let dt = max(0.03, CFAbsoluteTimeGetCurrent() - t0)
                     let mbps = Double(payload.count) * 8.0 / dt / 1_000_000.0
                     upRates.append(mbps)
                     smoothUp = (smoothUp == 0) ? mbps : (smoothUp * 0.5 + mbps * 0.5)

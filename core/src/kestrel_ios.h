@@ -13,8 +13,10 @@ typedef struct {
     uint64_t vpn_conns;
     uint64_t direct_conns;
     uint64_t blocked_ads;
+    uint64_t custom_proxy_fail;
     int32_t  active_conns;
     int32_t  mobile_bypass_active;
+    int32_t  pool_ready;
     char     active_sni[64];
 } kestrel_ios_stats_t;
 

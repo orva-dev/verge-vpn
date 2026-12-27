@@ -62,10 +62,22 @@ fi
 
 mkdir -p "$BUILD_DIR"
 
-# Compile native C99 Kestrel v6 core binary when building Live or Open-Live app
+# Compile native C99 Kestrel v6 core binary, TUN daemon & optional macOS hev-socks5-tunnel when building Live or Open-Live app
 if [ "$PROMO_ONLY" != "1" ] && { [ "$HAS_LIVE_KEYS" = "1" ] || [ "$OPEN_LIVE" = "1" ]; }; then
-    echo "==> Building core/kestrel-proxy (C99, -O3)"
-    make -C "$CORE_DIR" -B kestrel-proxy
+    echo "==> Building core/kestrel-proxy & core/verge-tun-daemon (C99, -O3)"
+    make -C "$CORE_DIR" -B kestrel-proxy verge-tun-daemon
+
+    if [ ! -f "$MACOS_DIR/Resources/hev-socks5-tunnel" ] && [ -f "$ROOT/ios-app/third_party/hev-socks5-tunnel/Makefile" ]; then
+        echo "==> Building macOS hev-socks5-tunnel from bundled third_party sources"
+        HEV_TMP="$(mktemp -d "${TMPDIR:-/tmp}/verge-hev-mac-XXXXXX")"
+        cp -R "$ROOT/ios-app/third_party/hev-socks5-tunnel/." "$HEV_TMP/"
+        NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+        if make -C "$HEV_TMP" -j"$NCPU" >/dev/null 2>&1 && [ -f "$HEV_TMP/bin/hev-socks5-tunnel" ]; then
+            cp "$HEV_TMP/bin/hev-socks5-tunnel" "$MACOS_DIR/Resources/hev-socks5-tunnel"
+            chmod +x "$MACOS_DIR/Resources/hev-socks5-tunnel"
+        fi
+        rm -rf "$HEV_TMP"
+    fi
 fi
 
 build_variant() {
@@ -91,10 +103,15 @@ build_variant() {
         fi
     done
 
-    # Live bundle includes kestrel-proxy + optional hev-socks5-tunnel + verge_tun_helper.sh + adblock.list + live_config.json
+    # Live bundle includes kestrel-proxy + verge-tun-daemon + hev-socks5-tunnel + verge_tun_helper.sh + adblock.list + live_config.json
     if [ "$INCLUDE_LIVE" = "1" ]; then
         cp "$CORE_DIR/kestrel-proxy" "$CONTENTS/Resources/kestrel-proxy"
         chmod +x "$CONTENTS/Resources/kestrel-proxy"
+
+        if [ -f "$CORE_DIR/verge-tun-daemon" ]; then
+            cp "$CORE_DIR/verge-tun-daemon" "$CONTENTS/Resources/verge-tun-daemon"
+            chmod +x "$CONTENTS/Resources/verge-tun-daemon"
+        fi
 
         if [ -f "$MACOS_DIR/Resources/hev-socks5-tunnel" ]; then
             cp "$MACOS_DIR/Resources/hev-socks5-tunnel" "$CONTENTS/Resources/hev-socks5-tunnel"
@@ -140,6 +157,7 @@ JSON
         -framework Foundation \
         -framework Combine \
         "$MACOS_DIR/Sources/VergeApp.swift" \
+        "$MACOS_DIR/Sources/MenuBarView.swift" \
         "$MACOS_DIR/Sources/LocalizationAndTheme.swift" \
         "$MACOS_DIR/Sources/FlagViews.swift" \
         "$MACOS_DIR/Sources/KestrelEngine.swift" \

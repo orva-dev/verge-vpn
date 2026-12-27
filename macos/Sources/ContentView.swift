@@ -3,7 +3,7 @@ import AppKit
 
 enum AppTab: Int, CaseIterable {
     case home      = 0
-    case locations = 1 // Second tab, as requested
+    case locations = 1
     case speed     = 2
     case features  = 3
     case settings  = 4
@@ -23,8 +23,8 @@ enum AppTab: Int, CaseIterable {
         case .home:      return "house"
         case .locations: return "globe.europe.africa"
         case .speed:     return "gauge.with.dots.needle.67percent"
-        case .features:  return "sparkles"
-        case .settings:  return "slider.horizontal.3"
+        case .features:  return "slider.horizontal.below.rectangle"
+        case .settings:  return "gearshape"
         }
     }
 
@@ -33,8 +33,8 @@ enum AppTab: Int, CaseIterable {
         case .home:      return "house.fill"
         case .locations: return "globe.europe.africa.fill"
         case .speed:     return "gauge.with.dots.needle.67percent"
-        case .features:  return "sparkles"
-        case .settings:  return "slider.horizontal.3"
+        case .features:  return "slider.horizontal.below.rectangle"
+        case .settings:  return "gearshape.fill"
         }
     }
 }
@@ -58,6 +58,7 @@ struct ContentView: View {
     @State private var keyCopied: Bool = false
     @State private var keyRevealed: Bool = false
     @State private var showLaunchSplash: Bool = true
+    @FocusState private var keyFieldFocused: Bool
 
     // Custom SOCKS5 Proxy editor draft state
     @State private var draftQuickPaste: String = ""
@@ -73,24 +74,25 @@ struct ContentView: View {
 
     private let winW: CGFloat = 840
     private let winH: CGFloat = 630
+    private let stageTopPadding: CGFloat = 40
 
     var body: some View {
         ZStack {
-            // Pure obsidian background (no blurry green blob behind button!)
-            Color(red: 0.014, green: 0.018, blue: 0.016)
+            // Pure obsidian space canvas (neutral graphite ramp - works with every theme)
+            VergePalette.canvas
                 .ignoresSafeArea()
 
-            // Static memory-cached Earth layer — NEVER flickers, NEVER blurs, 120fps smooth
+            // Zero-flicker cached Earth horizon backdrop (Atlantic / Eurasia seamless crossfade)
             staticEarthBackdrop
 
-            // Smooth dark scrim when viewing secondary tabs or onboarding (cheap opacity, zero GPU blur lag!)
-            Color(red: 0.014, green: 0.018, blue: 0.016)
+            // Quiet scrim for secondary tabs & onboarding (zero GPU blur cost)
+            VergePalette.canvas
                 .opacity(scrimOpacity)
-                .animation(.easeOut(duration: 0.25), value: activeTab)
-                .animation(.easeOut(duration: 0.25), value: engine.isActivated)
+                .animation(.easeOut(duration: 0.24), value: activeTab)
+                .animation(.easeOut(duration: 0.24), value: engine.isActivated)
                 .allowsHitTesting(false)
 
-            // Isolated 60fps Earth arc: Origin (~250km region) -> Destination country
+            // Isolated 120fps Earth route arc on Home tab
             if engine.isActivated && activeTab == .home {
                 EarthRouteArcView(
                     originPoint: engine.originRegion.mapPoint(for: engine.activeGlobeProjection),
@@ -125,58 +127,59 @@ struct ContentView: View {
                     .zIndex(50)
             }
 
-            // Quiet auto-dismissing status toast (top-center)
+            if engine.showTunInstallPrompt {
+                tunInstallOverlay
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    .zIndex(60)
+            }
+
+            // Quiet auto-dismissing status toast docked cleanly above the bottom bar (never overlaps header/status!)
             if let toast = engine.toast {
                 VStack {
-                    toastBanner(toast)
-                        .padding(.top, 16)
                     Spacer()
+                    toastBanner(toast)
+                        .padding(.bottom, engine.isActivated ? 92 : 28)
                 }
-                .transition(.opacity.combined(with: .offset(y: -10)))
+                .transition(.opacity.combined(with: .offset(y: 8)))
                 .zIndex(80)
-                .allowsHitTesting(false)
+                .allowsHitTesting(toast.actionTitle != nil)
             }
 
             // Short ~0.8s launch reveal animation (glass V + glint + theme glow -> fades into app)
             if showLaunchSplash {
                 VergeLaunchSplashOverlay(theme: engine.theme, reduceMotion: reduceMotion) {
                     showLaunchSplash = false
+                    if !engine.isActivated && !engine.showCelebration {
+                        keyFieldFocused = true
+                    }
                 }
                 .zIndex(100)
             }
 
-            // Hidden keyboard shortcuts: Cmd+1..5 tabs, Cmd+K connect/disconnect, Esc close modal
-            Group {
-                Button("") { if engine.isActivated { withAnimation(.spring(duration: 0.28, bounce: 0)) { activeTab = .home } } }
-                    .keyboardShortcut("1", modifiers: .command)
-                Button("") { if engine.isActivated { withAnimation(.spring(duration: 0.28, bounce: 0)) { activeTab = .locations } } }
-                    .keyboardShortcut("2", modifiers: .command)
-                Button("") { if engine.isActivated { withAnimation(.spring(duration: 0.28, bounce: 0)) { activeTab = .speed } } }
-                    .keyboardShortcut("3", modifiers: .command)
-                Button("") { if engine.isActivated { withAnimation(.spring(duration: 0.28, bounce: 0)) { activeTab = .features } } }
-                    .keyboardShortcut("4", modifiers: .command)
-                Button("") { if engine.isActivated { withAnimation(.spring(duration: 0.28, bounce: 0)) { activeTab = .settings } } }
-                    .keyboardShortcut("5", modifiers: .command)
-                Button("") { if engine.isActivated { engine.toggleConnection() } }
-                    .keyboardShortcut("k", modifiers: .command)
-                Button("") {
-                    if engine.showProxySheet {
-                        withAnimation(.easeOut(duration: 0.18)) { engine.showProxySheet = false }
-                    }
+            // Esc closes modal overlays
+            Button("") {
+                if engine.showProxySheet {
+                    withAnimation(.easeOut(duration: 0.18)) { engine.showProxySheet = false }
+                } else if engine.showTunInstallPrompt && !engine.isInstallingTunService {
+                    withAnimation(.easeOut(duration: 0.18)) { engine.showTunInstallPrompt = false }
                 }
-                .keyboardShortcut(.escape, modifiers: [])
             }
+            .keyboardShortcut(.escape, modifiers: [])
             .frame(width: 0, height: 0)
             .opacity(0)
             .allowsHitTesting(false)
         }
         .frame(width: winW, height: winH)
-        .animation(.spring(duration: 0.35, bounce: 0), value: engine.isActivated)
-        .animation(.spring(duration: 0.35, bounce: 0), value: engine.showCelebration)
-        .animation(.spring(duration: 0.28, bounce: 0), value: engine.showProxySheet)
+        .animation(.spring(duration: 0.34, bounce: 0), value: engine.isActivated)
+        .animation(.spring(duration: 0.34, bounce: 0), value: engine.showCelebration)
+        .animation(.spring(duration: 0.26, bounce: 0), value: engine.showProxySheet)
+        .animation(.spring(duration: 0.26, bounce: 0), value: engine.showTunInstallPrompt)
         .animation(.spring(duration: 0.26, bounce: 0), value: engine.toast)
         .onChange(of: engine.showCelebration) { _, showing in
             if showing { confettiStart = Date() }
+        }
+        .onChange(of: engine.showProxySheet) { _, open in
+            if open { syncProxyDraftFromEngine() }
         }
         .onChange(of: engine.requestedTab) { _, tab in
             if let tab {
@@ -192,8 +195,8 @@ struct ContentView: View {
         let accent: Color = {
             switch toast.kind {
             case .success: return engine.theme.accentLight
-            case .warning: return Color(red: 0.98, green: 0.78, blue: 0.32)
-            case .info:    return Color.white.opacity(0.85)
+            case .warning: return VergePalette.warning
+            case .info:    return VergePalette.textPrimary
             }
         }()
         let icon: String = {
@@ -209,21 +212,36 @@ struct ContentView: View {
                 .foregroundColor(accent)
             Text(toast.message)
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundColor(.white.opacity(0.94))
+                .foregroundColor(VergePalette.textPrimary)
+            if let actionTitle = toast.actionTitle, let actionId = toast.actionId {
+                Button {
+                    engine.handleToastAction(actionId)
+                } label: {
+                    Text(actionTitle)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(engine.theme.buttonForeground)
+                        .padding(.horizontal, 10)
+                        .frame(height: 24)
+                        .background(
+                            Capsule().fill(LinearGradient(colors: [engine.theme.buttonTop, engine.theme.buttonBottom], startPoint: .top, endPoint: .bottom))
+                        )
+                }
+                .buttonStyle(TactileScaleStyle())
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(
             Capsule()
-                .fill(Color(red: 0.06, green: 0.08, blue: 0.07).opacity(0.95))
-                .overlay(Capsule().strokeBorder(accent.opacity(0.36), lineWidth: 1))
+                .fill(VergePalette.surfaceElevated.opacity(0.96))
+                .overlay(Capsule().strokeBorder(accent.opacity(0.32), lineWidth: 1))
         )
-        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        .shadow(color: .black.opacity(0.42), radius: 14, y: 6)
     }
 
     private var scrimOpacity: Double {
         if !engine.isActivated { return 0.56 }
-        return activeTab == .home ? 0.0 : 0.78
+        return activeTab == .home ? 0.0 : 0.80
     }
 
     // MARK: - Zero-Lag Cached Earth Backdrop (Atlantic / Eurasia seamless crossfade)
@@ -248,31 +266,31 @@ struct ContentView: View {
                     .opacity(isEurasia ? 1.0 : 0.0)
             }
 
-            // Subtle top feather so the y:+44 offset blends seamlessly into obsidian space
+            // Seamless top blend from deep obsidian space
             LinearGradient(
                 colors: [
-                    Color(red: 0.014, green: 0.018, blue: 0.016),
-                    Color(red: 0.014, green: 0.018, blue: 0.016).opacity(0.65),
+                    VergePalette.canvas,
+                    VergePalette.canvas.opacity(0.65),
                     Color.clear
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 92)
+            .frame(height: 96)
             .frame(maxHeight: .infinity, alignment: .top)
 
-            // Crisp bottom vignette so bottom pills float legibly
+            // Crisp bottom vignette so bottom navigation pills read cleanly
             LinearGradient(
                 colors: [
                     Color.clear,
                     Color.clear,
-                    Color(red: 0.014, green: 0.018, blue: 0.016).opacity(0.65),
-                    Color(red: 0.014, green: 0.018, blue: 0.016)
+                    VergePalette.canvas.opacity(0.62),
+                    VergePalette.canvas
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 175)
+            .frame(height: 172)
         }
         .frame(width: winW, height: winH)
         .clipped()
@@ -280,19 +298,17 @@ struct ContentView: View {
         .allowsHitTesting(false)
     }
 
-    // MARK: - Screen 1: Onboarding ("Добро пожаловать, введите свой ключ")
+    // MARK: - Screen 1: Onboarding ("Добро пожаловать в Verge")
     private var onboardingView: some View {
         let l = engine.l10n
         return ZStack {
-            VStack(spacing: 18) {
-                // Native Liquid Glass Verge app icon (matches active theme)
+            VStack(spacing: 20) {
                 Group {
                     if let iconImg = EarthAssetCache.icon(for: engine.theme) {
                         Image(nsImage: iconImg)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .frame(width: 92, height: 92)
-                            .shadow(color: engine.theme.accentMain.opacity(0.34), radius: 18, y: 6)
                     } else {
                         Image(systemName: "checkmark.shield.fill")
                             .font(.system(size: 42, weight: .semibold))
@@ -302,47 +318,69 @@ struct ContentView: View {
                     }
                 }
                 .opacity(onboardingEntered || reduceMotion ? 1 : 0)
-                .offset(y: onboardingEntered || reduceMotion ? 0 : 10)
-                .animation(.spring(duration: 0.45, bounce: 0), value: onboardingEntered)
+                .offset(y: onboardingEntered || reduceMotion ? 0 : 8)
+                .animation(.spring(duration: 0.42, bounce: 0), value: onboardingEntered)
 
                 VStack(spacing: 8) {
                     Text(l.welcomeTitle)
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                        .foregroundColor(.white)
+                        .font(.system(size: 26, weight: .semibold, design: .rounded))
+                        .foregroundColor(VergePalette.textPrimary)
 
                     Text(l.welcomeSubtitle)
-                        .font(.system(size: 14))
-                        .foregroundColor(.white.opacity(0.62))
+                        .font(.system(size: 13.5))
+                        .foregroundColor(VergePalette.textSecondary)
                         .multilineTextAlignment(.center)
-                        .frame(maxWidth: 420)
+                        .frame(maxWidth: 400)
                 }
                 .opacity(onboardingEntered || reduceMotion ? 1 : 0)
-                .offset(y: onboardingEntered || reduceMotion ? 0 : 10)
-                .animation(.spring(duration: 0.45, bounce: 0).delay(0.07), value: onboardingEntered)
+                .offset(y: onboardingEntered || reduceMotion ? 0 : 8)
+                .animation(.spring(duration: 0.42, bounce: 0).delay(0.06), value: onboardingEntered)
 
-                // Key input field
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
                     HStack(spacing: 10) {
-                        Image(systemName: "key.fill")
-                            .font(.system(size: 14))
-                            .foregroundColor(.white.opacity(0.45))
+                        Image(systemName: "key")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(VergePalette.textMuted)
 
                         TextField(l.keyPlaceholder, text: $keyInput)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 14.5, weight: .medium, design: .monospaced))
-                            .foregroundColor(.white)
+                            .font(.system(size: 14, weight: .medium, design: .monospaced))
+                            .foregroundColor(VergePalette.textPrimary)
+                            .focused($keyFieldFocused)
                             .onSubmit { tryActivateKey() }
+
+                        Button {
+                            if let clip = NSPasteboard.general.string(forType: .string) {
+                                withAnimation(.easeOut(duration: 0.14)) {
+                                    keyInput = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    keyError = false
+                                }
+                            }
+                        } label: {
+                            Text(l.pasteKeyBtn)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(VergePalette.textPrimary)
+                                .padding(.horizontal, 12)
+                                .frame(height: 30)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(VergePalette.controlHover)
+                                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(VergePalette.hairline, lineWidth: 1))
+                                )
+                        }
+                        .buttonStyle(TactileScaleStyle())
                     }
-                    .padding(.horizontal, 16)
-                    .frame(width: 390, height: 50)
+                    .padding(.leading, 14)
+                    .padding(.trailing, 8)
+                    .frame(width: 404, height: 48)
                     .background(
-                        RoundedRectangle(cornerRadius: 16)
-                            .fill(Color.white.opacity(0.07))
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(VergePalette.controlFill)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 16)
+                                RoundedRectangle(cornerRadius: 12)
                                     .strokeBorder(
-                                        keyError ? Color.red.opacity(0.75) : Color.white.opacity(0.14),
-                                        lineWidth: 1.2
+                                        keyError ? VergePalette.danger.opacity(0.80) : VergePalette.hairlineStrong,
+                                        lineWidth: 1
                                     )
                             )
                     )
@@ -351,38 +389,36 @@ struct ContentView: View {
                     if keyError {
                         Text(l.invalidKey)
                             .font(.system(size: 12))
-                            .foregroundColor(Color(red: 1.0, green: 0.45, blue: 0.45))
+                            .foregroundColor(VergePalette.danger)
                             .transition(.opacity)
                     }
 
-                    // Activate button
                     Button {
                         tryActivateKey()
                     } label: {
                         Text(l.activateBtn)
                             .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 390, height: 48)
+                            .foregroundColor(engine.theme.buttonForeground)
+                            .frame(width: 404, height: 46)
                             .background(
-                                RoundedRectangle(cornerRadius: 16)
+                                RoundedRectangle(cornerRadius: 12)
                                     .fill(
                                         LinearGradient(
-                                            colors: [engine.theme.accentLight, engine.theme.accentDark],
+                                            colors: [engine.theme.buttonTop, engine.theme.buttonBottom],
                                             startPoint: .top, endPoint: .bottom
                                         )
                                     )
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 16)
-                                            .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+                                        RoundedRectangle(cornerRadius: 12)
+                                            .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
                                     )
                             )
                     }
                     .buttonStyle(TactileScaleStyle())
 
-                    // One-click demo key chip shown ONLY in Promo build (never in Live build!)
                     if engine.isPromoBuild {
                         Button {
-                            withAnimation(.easeOut(duration: 0.15)) {
+                            withAnimation(.easeOut(duration: 0.14)) {
                                 keyInput = KestrelEngine.promoDemoKey
                                 keyError = false
                             }
@@ -390,40 +426,37 @@ struct ContentView: View {
                             HStack(spacing: 6) {
                                 Text(l.fillTestKey)
                                     .font(.system(size: 12, weight: .medium))
-                                    .foregroundColor(.white.opacity(0.55))
+                                    .foregroundColor(VergePalette.textSecondary)
                                 Text(KestrelEngine.promoDemoKey)
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                                     .foregroundColor(engine.theme.accentLight)
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(Color.white.opacity(0.05)))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(VergePalette.controlFill)
+                                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(VergePalette.hairline, lineWidth: 1))
+                            )
                         }
                         .buttonStyle(TactileScaleStyle())
-                        .padding(.top, 4)
+                        .padding(.top, 2)
                     }
                 }
-                .padding(.top, 6)
                 .opacity(onboardingEntered || reduceMotion ? 1 : 0)
-                .offset(y: onboardingEntered || reduceMotion ? 0 : 10)
-                .animation(.spring(duration: 0.45, bounce: 0).delay(0.14), value: onboardingEntered)
+                .offset(y: onboardingEntered || reduceMotion ? 0 : 8)
+                .animation(.spring(duration: 0.42, bounce: 0).delay(0.12), value: onboardingEntered)
             }
-            .padding(34)
+            .padding(32)
             .background(
-                RoundedRectangle(cornerRadius: 28)
-                    .fill(Color(red: 0.05, green: 0.07, blue: 0.06).opacity(0.86))
+                RoundedRectangle(cornerRadius: 24)
+                    .fill(VergePalette.surface.opacity(0.92))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 28)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.16), Color.white.opacity(0.04)],
-                                    startPoint: .top, endPoint: .bottom
-                                ),
-                                lineWidth: 1
-                            )
+                        RoundedRectangle(cornerRadius: 24)
+                            .strokeBorder(VergePalette.hairlineStrong, lineWidth: 1)
                     )
             )
-            .shadow(color: .black.opacity(0.55), radius: 28, y: 12)
+            .shadow(color: .black.opacity(0.50), radius: 28, y: 12)
             .onAppear {
                 if !onboardingEntered { onboardingEntered = true }
             }
@@ -431,7 +464,7 @@ struct ContentView: View {
         .frame(width: winW, height: winH)
         .overlay(alignment: .topTrailing) {
             languageTogglePill
-                .padding(.top, 22)
+                .padding(.top, 20)
                 .padding(.trailing, 28)
         }
     }
@@ -441,10 +474,10 @@ struct ContentView: View {
             keyError = false
             confettiStart = Date()
         } else {
-            withAnimation(.easeOut(duration: 0.15)) { keyError = true }
-            withAnimation(.spring(duration: 0.08, bounce: 0.5)) { shakeOffset = -10 }
+            withAnimation(.easeOut(duration: 0.14)) { keyError = true }
+            withAnimation(.spring(duration: 0.08, bounce: 0.4)) { shakeOffset = -10 }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                withAnimation(.spring(duration: 0.08, bounce: 0.5)) { shakeOffset = 10 }
+                withAnimation(.spring(duration: 0.08, bounce: 0.4)) { shakeOffset = 10 }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
                 withAnimation(.spring(duration: 0.12, bounce: 0)) { shakeOffset = 0 }
@@ -452,7 +485,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Celebration Screen with 60fps Confetti & Animated Glass Checkmark
+    // MARK: - Celebration Screen with Animated Liquid Glass Checkmark & Confetti
     private var celebrationView: some View {
         let l = engine.l10n
         return ZStack {
@@ -461,43 +494,46 @@ struct ContentView: View {
             VStack(spacing: 18) {
                 AnimatedCheckmarkSeal(theme: engine.theme, reduceMotion: reduceMotion)
 
-                Text(l.congratsTitle)
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                    .foregroundColor(.white)
+                VStack(spacing: 6) {
+                    Text(l.congratsTitle)
+                        .font(.system(size: 28, weight: .semibold, design: .rounded))
+                        .foregroundColor(VergePalette.textPrimary)
 
-                Text(l.congratsSub)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundColor(.white.opacity(0.76))
+                    Text(l.congratsSub)
+                        .font(.system(size: 14.5))
+                        .foregroundColor(VergePalette.textSecondary)
+                        .multilineTextAlignment(.center)
+                }
 
                 Button {
                     engine.finishCelebration()
                 } label: {
                     Text(l.openAppBtn)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 240, height: 48)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundColor(engine.theme.buttonForeground)
+                        .frame(width: 240, height: 46)
                         .background(
                             Capsule()
-                                .fill(LinearGradient(colors: [engine.theme.accentLight, engine.theme.accentDark], startPoint: .top, endPoint: .bottom))
+                                .fill(LinearGradient(colors: [engine.theme.buttonTop, engine.theme.buttonBottom], startPoint: .top, endPoint: .bottom))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
                         )
                 }
                 .buttonStyle(TactileScaleStyle())
-                .padding(.top, 10)
+                .padding(.top, 8)
             }
-            .padding(40)
+            .padding(36)
             .background(
-                RoundedRectangle(cornerRadius: 28)
-                    .fill(Color(red: 0.05, green: 0.07, blue: 0.06).opacity(0.88))
-                    .overlay(RoundedRectangle(cornerRadius: 28).strokeBorder(engine.theme.accentLight.opacity(0.30), lineWidth: 1))
+                RoundedRectangle(cornerRadius: 24)
+                    .fill(VergePalette.surface.opacity(0.94))
+                    .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(engine.theme.accentLight.opacity(0.28), lineWidth: 1))
             )
-            .shadow(color: .black.opacity(0.6), radius: 30, y: 14)
+            .shadow(color: .black.opacity(0.52), radius: 28, y: 12)
         }
     }
 
-    // MARK: - Main App Scaffold (4:3)
+    // MARK: - Main App Scaffold (840x630)
     private var mainAppScaffold: some View {
         VStack(spacing: 0) {
-            // Content stage with smooth subtle vertical spring transition
             ZStack {
                 switch activeTab {
                 case .home:
@@ -533,87 +569,69 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.spring(duration: 0.28, bounce: 0), value: activeTab)
+            .animation(.spring(duration: 0.26, bounce: 0), value: activeTab)
 
-            // Balanced bottom bar: [Location Pill (330)] — [CENTER SHIELD (58)] — [Nav Dock (330)]
             bottomBalancedBar
                 .padding(.horizontal, 28)
-                .padding(.bottom, 22)
+                .padding(.bottom, 20)
         }
     }
 
-    // MARK: - Tab 1: Home (Clean Status without redundant caption, Clean Button)
+    // MARK: - Tab 1: Home (Zero Vertical Layout Shift: CTA button stays locked in optical center!)
     private var homeStage: some View {
         let l = engine.l10n
         return VStack(spacing: 0) {
-            VStack(spacing: 5) {
-                HStack(spacing: 6) {
+            // Fixed-height status + route badges slot (58pt) so toggling never shifts content below
+            VStack(spacing: 6) {
+                HStack(spacing: 7) {
                     LiveStatusDot(
                         color: statusDotColor,
                         pulsing: engine.state != .disconnected,
                         reduceMotion: reduceMotion
                     )
                     Text(statusTitle)
-                        .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.96))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(VergePalette.textPrimary)
                         .contentTransition(.opacity)
                 }
 
                 HStack(spacing: 6) {
                     if engine.state == .connected {
                         Button {
-                            withAnimation(.spring(duration: 0.28, bounce: 0)) { activeTab = .features }
+                            if !engine.tunActive && !engine.isPromoBuild && !engine.tunServiceInstalled {
+                                withAnimation(.spring(duration: 0.26, bounce: 0)) {
+                                    engine.showTunInstallPrompt = true
+                                }
+                            } else {
+                                withAnimation(.spring(duration: 0.26, bounce: 0)) { activeTab = .features }
+                            }
                         } label: {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 6) {
                                 Image(systemName: engine.tunActive ? "macbook.and.iphone" : "network")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.system(size: 10, weight: .medium))
                                     .foregroundColor(engine.theme.accentLight)
                                 Text(engine.tunActive ? l.badgeTun : l.badgeProxyOnly)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(.white.opacity(0.84))
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .fill(Color.white.opacity(0.07))
-                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
-                            )
-                        }
-                        .buttonStyle(TactileScaleStyle())
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                    }
-
-                    if engine.whitelistBypass {
-                        Button {
-                            withAnimation(.spring(duration: 0.28, bounce: 0)) { activeTab = .features }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "shield.lefthalf.filled.badge.checkmark")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(engine.theme.accentLight)
-                                Text(l.whitelistBadge)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(.white.opacity(0.88))
-                                if engine.state == .connected && !engine.activeTunnelSni.isEmpty {
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(VergePalette.textPrimary)
+                                if !engine.activeTunnelSni.isEmpty {
+                                    Text("·")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(VergePalette.textMuted)
                                     Text(engine.activeTunnelSni)
-                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                         .foregroundColor(engine.theme.accentLight)
-                                        .padding(.horizontal, 5.5)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(engine.theme.accentMain.opacity(0.20)))
                                 }
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
                             .background(
                                 Capsule()
-                                    .fill(engine.theme.accentDark.opacity(0.30))
-                                    .overlay(Capsule().strokeBorder(engine.theme.accentLight.opacity(0.42), lineWidth: 0.8))
+                                    .fill(VergePalette.surface.opacity(0.90))
+                                    .overlay(Capsule().strokeBorder(engine.theme.accentLight.opacity(0.32), lineWidth: 1))
                             )
                         }
                         .buttonStyle(TactileScaleStyle())
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
                     }
 
                     if engine.customProxyEnabled && engine.hasValidCustomProxy {
@@ -622,46 +640,47 @@ struct ContentView: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "network.badge.shield.half.filled")
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .font(.system(size: 10.5, weight: .medium))
                                     .foregroundColor(engine.theme.accentLight)
                                 Text("\(l.proxyBadge) · \(engine.customProxyHost)")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(.white.opacity(0.86))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(VergePalette.textPrimary)
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
                             .background(
                                 Capsule()
-                                    .fill(engine.theme.accentDark.opacity(0.32))
-                                    .overlay(Capsule().strokeBorder(engine.theme.accentLight.opacity(0.40), lineWidth: 0.8))
+                                    .fill(VergePalette.surface.opacity(0.90))
+                                    .overlay(Capsule().strokeBorder(engine.theme.accentLight.opacity(0.36), lineWidth: 1))
                             )
                         }
                         .buttonStyle(TactileScaleStyle())
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
                     }
                 }
-                .padding(.top, 3)
+                .frame(height: 24)
             }
-            .padding(.top, 26)
+            .frame(height: 54, alignment: .top)
+            .padding(.top, 24)
 
-            // Timer (rolls in smoothly when connected)
-            if engine.state == .connected {
-                Text(engine.formattedTimer)
-                    .font(.system(size: 38, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .tracking(1.2)
-                    .foregroundColor(.white)
-                    .contentTransition(.numericText())
-                    .padding(.top, 10)
-                    .transition(.opacity.combined(with: .offset(y: -6)))
-            }
+            // Stable-height Timer (stays anchored; dims quietly when disconnected so CTA button never shifts!)
+            Text(engine.formattedTimer)
+                .font(.system(size: 38, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .tracking(1.0)
+                .foregroundColor(engine.state == .connected ? VergePalette.textPrimary : Color.white.opacity(0.14))
+                .contentTransition(.numericText())
+                .frame(height: 46)
+                .padding(.top, 6)
+                .animation(.easeOut(duration: 0.24), value: engine.state)
 
-            // Upload | Download — NO charts when disconnected; clean sparklines appear ONLY when connected!
+            // Upload | Download telemetry row (localized units, crisp tabular digits)
             speedTelemetryRow
-                .padding(.top, engine.state == .connected ? 12 : 24)
-                .padding(.bottom, engine.state == .connected ? 24 : 34)
+                .frame(height: 44)
+                .padding(.top, 8)
+                .padding(.bottom, 22)
 
-            // Clean Connect button + crisp glass housing (NO blurry green cloud behind it!)
+            // Primary CTA Button (locked at exact vertical anchor across all states)
             cleanActionButton
 
             Spacer()
@@ -671,7 +690,7 @@ struct ContentView: View {
     private var statusDotColor: Color {
         switch engine.state {
         case .disconnected: return Color.white.opacity(0.32)
-        case .connecting:   return Color(red: 0.98, green: 0.78, blue: 0.30)
+        case .connecting:   return VergePalette.warning
         case .connected:    return engine.theme.accentLight
         }
     }
@@ -698,8 +717,8 @@ struct ContentView: View {
             )
 
             Rectangle()
-                .fill(Color.white.opacity(0.14))
-                .frame(width: 1, height: 30)
+                .fill(VergePalette.hairlineStrong)
+                .frame(width: 1, height: 28)
                 .padding(.horizontal, 36)
 
             metricUnit(
@@ -715,34 +734,33 @@ struct ContentView: View {
 
     private func metricUnit(arrow: String, title: String, value: Int, unit: String,
                             series: [Double], tint: Color) -> some View {
-        HStack(alignment: .center, spacing: 11) {
+        HStack(alignment: .center, spacing: 10) {
             Image(systemName: arrow)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundColor(.white.opacity(0.68))
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(engine.state == .connected ? VergePalette.textSecondary : VergePalette.textMuted)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 11.5, weight: .regular))
-                    .foregroundColor(.white.opacity(0.45))
+                    .foregroundColor(VergePalette.textMuted)
 
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text("\(value)")
-                        .font(.system(size: 22, weight: .semibold, design: .rounded))
+                        .font(.system(size: 21, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(.white)
+                        .foregroundColor(engine.state == .connected ? VergePalette.textPrimary : VergePalette.textSecondary)
                         .contentTransition(.numericText())
                     Text(unit)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.white.opacity(0.55))
+                        .foregroundColor(VergePalette.textMuted)
                 }
             }
 
-            // Sparkline appears ONLY when connected — completely absent when disconnected!
             if engine.state == .connected {
                 MiniSparkline(values: series, tint: tint)
-                    .frame(width: 54, height: 22)
+                    .frame(width: 52, height: 22)
                     .padding(.leading, 4)
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.88)))
             }
         }
     }
@@ -761,31 +779,25 @@ struct ContentView: View {
             engine.toggleConnection()
         } label: {
             ZStack {
-                // Crisp outer concentric glass bezel (inner 56 + pad 11 => outer 78)
+                // Concentric outer housing (inner 56 + pad 9 => outer 74)
                 Capsule()
                     .fill(
                         engine.state == .connected
-                        ? engine.theme.accentDark.opacity(buttonHovered ? 0.22 : 0.16)
-                        : Color.white.opacity(buttonHovered ? 0.08 : 0.05)
+                        ? engine.theme.accentDark.opacity(buttonHovered ? 0.24 : 0.16)
+                        : Color.white.opacity(buttonHovered ? 0.08 : 0.045)
                     )
                     .overlay(
                         Capsule()
                             .strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        engine.state == .connected
-                                            ? engine.theme.accentLight.opacity(buttonHovered ? 0.45 : 0.30)
-                                            : Color.white.opacity(buttonHovered ? 0.26 : 0.14),
-                                        Color.white.opacity(0.04)
-                                    ],
-                                    startPoint: .top, endPoint: .bottom
-                                ),
+                                engine.state == .connected
+                                    ? engine.theme.accentLight.opacity(buttonHovered ? 0.42 : 0.26)
+                                    : Color.white.opacity(buttonHovered ? 0.22 : 0.12),
                                 lineWidth: 1
                             )
                     )
-                    .frame(width: 214, height: 78)
+                    .frame(width: 210, height: 74)
 
-                // Connecting crisp orbital ring
+                // Connecting orbital sweep
                 if engine.state == .connecting {
                     TimelineView(.animation(paused: reduceMotion)) { tl in
                         let deg = (tl.date.timeIntervalSinceReferenceDate * 240).truncatingRemainder(dividingBy: 360)
@@ -798,16 +810,16 @@ struct ContentView: View {
                                 ),
                                 lineWidth: 2
                             )
-                            .frame(width: 213, height: 77)
+                            .frame(width: 209, height: 73)
                     }
                 }
 
-                // Inner solid gradient capsule with layered depth & one-shot specular sweep
+                // Inner calibrated CTA capsule (WCAG >= 5:1 in all 3 themes, neutral elevation shadow)
                 ZStack {
                     Capsule()
                         .fill(
                             LinearGradient(
-                                colors: [engine.theme.accentLight, engine.theme.accentDark],
+                                colors: [engine.theme.buttonTop, engine.theme.buttonBottom],
                                 startPoint: .top, endPoint: .bottom
                             )
                         )
@@ -815,18 +827,16 @@ struct ContentView: View {
                     Capsule()
                         .strokeBorder(
                             LinearGradient(
-                                colors: [Color.white.opacity(0.48), Color.white.opacity(0.06)],
+                                colors: [Color.white.opacity(0.36), Color.white.opacity(0.06)],
                                 startPoint: .top, endPoint: .bottom
                             ),
                             lineWidth: 1
                         )
                 }
                 .frame(width: 192, height: 56)
-                .shadow(color: engine.theme.accentMain.opacity(buttonHovered ? 0.36 : 0.20), radius: buttonHovered ? 18 : 12, y: 6)
-                .shadow(color: Color.black.opacity(0.36), radius: 8, y: 4)
+                .shadow(color: Color.black.opacity(0.42), radius: 12, y: 6)
 
                 HStack(spacing: 8) {
-                    // Contextual icon crossfade (scale 0.25->1, opacity 0->1, blur 4->0)
                     ZStack {
                         Image(systemName: "power")
                             .font(.system(size: 14, weight: .bold))
@@ -850,15 +860,15 @@ struct ContentView: View {
                     .animation(.spring(duration: 0.30, bounce: 0), value: engine.state)
 
                     Text(label)
-                        .font(.system(size: 15.5, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .contentTransition(.opacity)
                 }
-                .foregroundColor(.white)
+                .foregroundColor(engine.theme.buttonForeground)
             }
         }
         .buttonStyle(TactileScaleStyle())
         .onHover { h in
-            withAnimation(.easeOut(duration: 0.16)) { buttonHovered = h }
+            withAnimation(.easeOut(duration: 0.14)) { buttonHovered = h }
             if h { shimmerTrigger += 1 }
         }
         .onChange(of: engine.state) { _, st in
@@ -866,11 +876,11 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Bottom Symmetrical Bar: [Location 330pt] — [SHIELD 58pt] — [Nav Dock 330pt]
+    // MARK: - Bottom Symmetrical Bar: [Location 334pt] - [SHIELD 56pt] - [Nav Dock 334pt]
     private var bottomBalancedBar: some View {
         HStack(alignment: .center, spacing: 0) {
             locationPill
-                .frame(width: 334, height: 58)
+                .frame(width: 334, height: 56)
 
             Spacer()
 
@@ -884,28 +894,29 @@ struct ContentView: View {
             Spacer()
 
             navDockPill
-                .frame(width: 334, height: 58)
+                .frame(width: 334, height: 56)
         }
     }
 
     private var locationPill: some View {
         let node = engine.selectedNode
+        let l = engine.l10n
         return Button {
-            withAnimation(.spring(duration: 0.28, bounce: 0)) {
+            withAnimation(.spring(duration: 0.26, bounce: 0)) {
                 activeTab = (activeTab == .locations) ? .home : .locations
             }
         } label: {
             HStack(spacing: 11) {
-                CircularFlagView(code: node.code, size: 36)
+                CircularFlagView(code: node.code, size: 34)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(node.country(engine.language))
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(VergePalette.textPrimary)
                         .lineLimit(1)
                     Text(node.city(engine.language))
                         .font(.system(size: 11.5))
-                        .foregroundColor(.white.opacity(0.52))
+                        .foregroundColor(VergePalette.textSecondary)
                         .lineLimit(1)
                 }
 
@@ -913,26 +924,26 @@ struct ContentView: View {
 
                 HStack(spacing: 7) {
                     SignalBarsView(bars: node.bars, accent: engine.theme.accentLight)
-                    Text("\(node.pingMs)ms")
+                    Text("\(node.pingMs) \(l.unitMs)")
                         .font(.system(size: 12, weight: .medium))
                         .monospacedDigit()
-                        .foregroundColor(.white.opacity(0.86))
+                        .foregroundColor(VergePalette.textPrimary)
                         .contentTransition(.numericText())
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(.white.opacity(serverHovered ? 0.85 : 0.42))
+                        .foregroundColor(serverHovered ? VergePalette.textPrimary : VergePalette.textMuted)
                 }
             }
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
                 Capsule()
-                    .fill(Color(red: 0.08, green: 0.10, blue: 0.09).opacity(serverHovered ? 0.96 : 0.90))
+                    .fill(VergePalette.surfaceElevated.opacity(serverHovered ? 0.96 : 0.90))
                     .overlay(
-                        Capsule().strokeBorder(Color.white.opacity(serverHovered ? 0.18 : 0.10), lineWidth: 1)
+                        Capsule().strokeBorder(serverHovered ? VergePalette.hairlineStrong : VergePalette.hairline, lineWidth: 1)
                     )
             )
-            .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+            .shadow(color: .black.opacity(0.42), radius: 14, y: 6)
         }
         .buttonStyle(TactileScaleStyle())
         .onHover { h in withAnimation(.easeOut(duration: 0.12)) { serverHovered = h } }
@@ -945,7 +956,7 @@ struct ContentView: View {
                 let isActive = (activeTab == tab)
                 let isHover  = (hoveredTab == tab)
                 Button {
-                    withAnimation(.spring(duration: 0.28, bounce: 0)) {
+                    withAnimation(.spring(duration: 0.26, bounce: 0)) {
                         activeTab = tab
                     }
                 } label: {
@@ -958,17 +969,17 @@ struct ContentView: View {
                                 .lineLimit(1)
                         }
                     }
-                    .foregroundColor(isActive ? Color(red: 0.05, green: 0.07, blue: 0.06) : .white.opacity(isHover ? 0.92 : 0.56))
-                    .frame(minWidth: isActive ? 98 : 42, minHeight: 44)
+                    .foregroundColor(isActive ? Color(red: 0.06, green: 0.07, blue: 0.08) : (isHover ? VergePalette.textPrimary : VergePalette.textSecondary))
+                    .frame(minWidth: isActive ? 98 : 42, minHeight: 42)
                     .padding(.horizontal, isActive ? 12 : 4)
                     .background {
                         if isActive {
                             Capsule()
-                                .fill(Color.white)
+                                .fill(Color.white.opacity(0.95))
                                 .matchedGeometryEffect(id: "dockPill", in: dockNS)
                         } else if isHover {
                             Capsule()
-                                .fill(Color.white.opacity(0.08))
+                                .fill(VergePalette.controlFill)
                         }
                     }
                 }
@@ -984,24 +995,24 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
             Capsule()
-                .fill(Color(red: 0.08, green: 0.10, blue: 0.09).opacity(0.90))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+                .fill(VergePalette.surfaceElevated.opacity(0.90))
+                .overlay(Capsule().strokeBorder(VergePalette.hairline, lineWidth: 1))
         )
-        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        .shadow(color: .black.opacity(0.42), radius: 14, y: 6)
     }
 
-    // MARK: - Tab 2: Locations (Instrumental Hero Card for single US node, 2-col Grid for Promo)
+    // MARK: - Tab 2: Locations (Asymmetric 56/44 Split in Promo, Full Hero Card in Live)
     private var locationsStage: some View {
         let l = engine.l10n
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(l.locationsTitle)
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(.white)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(VergePalette.textPrimary)
                     Text("\(l.locationsSub) · \(l.originPrefix): \(engine.originRegion.title(engine.language))")
                         .font(.system(size: 12.5))
-                        .foregroundColor(.white.opacity(0.55))
+                        .foregroundColor(VergePalette.textSecondary)
                 }
                 Spacer()
                 Button {
@@ -1018,89 +1029,189 @@ struct ContentView: View {
                                 value: engine.isRefreshingPings
                             )
                         Text(l.refreshPing)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 12, weight: .medium))
                     }
-                    .foregroundColor(.white.opacity(0.84))
+                    .foregroundColor(VergePalette.textPrimary)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
+                    .frame(height: 32)
                     .background(
-                        Capsule()
-                            .fill(Color.white.opacity(0.07))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(VergePalette.controlFill)
+                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(VergePalette.hairline, lineWidth: 1))
                     )
                 }
                 .buttonStyle(TactileScaleStyle())
                 .disabled(engine.isRefreshingPings)
                 .accessibilityLabel(l.refreshPing)
             }
-            .padding(.top, 36)
+            .padding(.top, stageTopPadding)
 
             if engine.nodes.count == 1, let node = engine.nodes.first {
                 singleNodeHeroStage(node: node)
             } else {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
-                    ForEach(Array(engine.nodes.enumerated()), id: \.element.id) { idx, node in
-                        let selected = (idx == engine.selectedNodeIndex)
-                        let hovered  = (hoveredNodeId == node.id)
-                        Button {
-                            engine.selectNode(index: idx)
-                            withAnimation(.spring(duration: 0.28, bounce: 0)) {
-                                activeTab = .home
-                            }
-                        } label: {
-                            HStack(spacing: 12) {
-                                CircularFlagView(code: node.code, size: 38)
-                                VStack(alignment: .leading, spacing: 2.5) {
-                                    Text(node.country(engine.language))
-                                        .font(.system(size: 14.5, weight: .semibold))
-                                        .foregroundColor(.white)
-                                    Text(node.city(engine.language))
-                                        .font(.system(size: 12))
-                                        .foregroundColor(.white.opacity(0.55))
-                                }
-                                Spacer()
-                                SignalBarsView(bars: node.bars, accent: engine.theme.accentLight)
-                                Text("\(node.pingMs) \(l.speedUnitMs)")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundColor(.white.opacity(0.86))
-                                    .contentTransition(.numericText())
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(engine.theme.accentLight)
-                                    .scaleEffect(selected ? 1.0 : 0.25)
-                                    .opacity(selected ? 1.0 : 0.0)
-                                    .blur(radius: selected ? 0 : 4)
-                                    .animation(.spring(duration: 0.28, bounce: 0), value: selected)
-                            }
-                            .padding(14)
-                            .background(
-                                RoundedRectangle(cornerRadius: 18)
-                                    .fill(selected
-                                        ? engine.theme.accentDark.opacity(0.38)
-                                        : Color.white.opacity(hovered ? 0.08 : 0.045))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 18)
-                                            .strokeBorder(
-                                                selected ? engine.theme.accentLight.opacity(0.65)
-                                                         : Color.white.opacity(hovered ? 0.16 : 0.08),
-                                                lineWidth: 1
-                                            )
-                                    )
-                            )
-                        }
-                        .buttonStyle(TactileScaleStyle())
-                        .onHover { h in
-                            withAnimation(.easeOut(duration: 0.12)) {
-                                hoveredNodeId = h ? node.id : (hoveredNodeId == node.id ? nil : hoveredNodeId)
-                            }
-                        }
-                    }
-                }
+                multiNodeSplitStage
             }
             Spacer()
         }
         .padding(.horizontal, 32)
+    }
+
+    /// Asymmetric 56/44 split: clean 5-row server list on the left (zero orphan card!), live ping chart + route inspector on the right
+    private var multiNodeSplitStage: some View {
+        let l = engine.l10n
+        let sel = engine.selectedNode
+        let samples = engine.pingHistory.isEmpty ? [sel.pingMs] : engine.pingHistory
+        let minP = samples.min() ?? sel.pingMs
+        let avgP = samples.reduce(0, +) / max(1, samples.count)
+
+        return HStack(alignment: .top, spacing: 16) {
+            // Left (56%): unified server list card
+            VStack(spacing: 0) {
+                ForEach(Array(engine.nodes.enumerated()), id: \.element.id) { idx, node in
+                    let selected = (idx == engine.selectedNodeIndex)
+                    let hovered  = (hoveredNodeId == node.id)
+                    Button {
+                        engine.selectNode(index: idx)
+                    } label: {
+                        HStack(spacing: 12) {
+                            CircularFlagView(code: node.code, size: 34)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(node.country(engine.language))
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(VergePalette.textPrimary)
+                                Text(node.city(engine.language))
+                                    .font(.system(size: 12))
+                                    .foregroundColor(VergePalette.textSecondary)
+                            }
+                            Spacer()
+                            SignalBarsView(bars: node.bars, accent: engine.theme.accentLight)
+                            Text("\(node.pingMs) \(l.unitMs)")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundColor(VergePalette.textPrimary)
+                                .frame(minWidth: 52, alignment: .trailing)
+                                .contentTransition(.numericText())
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(engine.theme.accentLight)
+                                .scaleEffect(selected ? 1.0 : 0.25)
+                                .opacity(selected ? 1.0 : 0.0)
+                                .blur(radius: selected ? 0 : 4)
+                                .animation(.spring(duration: 0.26, bounce: 0), value: selected)
+                                .frame(width: 18)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(height: 68)
+                        .background(
+                            selected
+                            ? engine.theme.accentDark.opacity(0.24)
+                            : (hovered ? VergePalette.controlFill : Color.clear)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { h in
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            hoveredNodeId = h ? node.id : (hoveredNodeId == node.id ? nil : hoveredNodeId)
+                        }
+                    }
+
+                    if idx < engine.nodes.count - 1 {
+                        Divider().background(VergePalette.hairline).padding(.horizontal, 16)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .background(cardBackground)
+            .frame(maxWidth: .infinity)
+
+            // Right (44%): Live inspector for selected server (Ping Stability + Active Route)
+            VStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 12) {
+                        CircularFlagView(code: sel.code, size: 38)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(sel.country(engine.language))
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundColor(VergePalette.textPrimary)
+                            Text("\(sel.city(engine.language)) · TLS 1.3")
+                                .font(.system(size: 12))
+                                .foregroundColor(VergePalette.textSecondary)
+                        }
+                        Spacer()
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            Text("\(sel.pingMs)")
+                                .font(.system(size: 22, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(VergePalette.textPrimary)
+                            Text(l.unitMs)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(VergePalette.textSecondary)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(engine.language == .ru ? "Отклик" : "Latency")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(VergePalette.textSecondary)
+                                .lineLimit(1)
+                            Spacer()
+                            HStack(spacing: 12) {
+                                pingStatBadge(label: l.heroPingMin, value: "\(minP) \(l.unitMs)")
+                                pingStatBadge(label: l.heroPingAvg, value: "\(avgP) \(l.unitMs)")
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                        PingHistoryChart(samples: samples, tint: engine.theme.accentLight)
+                            .frame(height: 82)
+                    }
+                    .padding(12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(Color.white.opacity(0.03))
+                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(VergePalette.hairline, lineWidth: 1))
+                    )
+                }
+                .padding(16)
+                .background(cardBackground)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(l.heroRouteTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(VergePalette.textSecondary)
+
+                    HStack(spacing: 8) {
+                        routeStepPill(icon: "location", title: engine.originRegion.title(engine.language), sub: l.originPrefix, active: true)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(VergePalette.textMuted)
+                        routeStepPill(icon: "lock.shield", title: sel.city(engine.language), sub: sel.country(engine.language), active: engine.state == .connected)
+                    }
+
+                    Button {
+                        withAnimation(.spring(duration: 0.26, bounce: 0)) { activeTab = .home }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 12, weight: .medium))
+                            Text(engine.language == .ru ? "Показать маршрут на карте" : "View Route on Globe")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundColor(VergePalette.textPrimary)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(VergePalette.controlFill)
+                                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(VergePalette.hairline, lineWidth: 1))
+                        )
+                    }
+                    .buttonStyle(TactileScaleStyle())
+                }
+                .padding(16)
+                .background(cardBackground)
+            }
+            .frame(width: 332)
+        }
     }
 
     private func singleNodeHeroStage(node: ServerNode) -> some View {
@@ -1110,81 +1221,78 @@ struct ContentView: View {
         let avgP = samples.reduce(0, +) / max(1, samples.count)
 
         return VStack(spacing: 14) {
-            // Hero server card: Flag + City + Live Ping + Ping Stability Chart
             VStack(spacing: 16) {
                 HStack(spacing: 14) {
-                    CircularFlagView(code: node.code, size: 46)
+                    CircularFlagView(code: node.code, size: 44)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
                             Text("\(node.country(engine.language)), \(node.city(engine.language))")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundColor(.white)
+                                .font(.system(size: 16.5, weight: .semibold))
+                                .foregroundColor(VergePalette.textPrimary)
                             Text(l.heroActiveNode)
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(engine.theme.accentLight)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(Capsule().fill(engine.theme.accentMain.opacity(0.18)))
+                                .background(Capsule().fill(engine.theme.accentMain.opacity(0.16)))
                         }
                         Text("\(l.heroEncryptedCh) · TLS 1.3")
                             .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.55))
+                            .foregroundColor(VergePalette.textSecondary)
                     }
                     Spacer()
                     HStack(spacing: 10) {
                         SignalBarsView(bars: node.bars, accent: engine.theme.accentLight)
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
                             Text("\(node.pingMs)")
-                                .font(.system(size: 26, weight: .bold, design: .rounded))
+                                .font(.system(size: 26, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundColor(.white)
+                                .foregroundColor(VergePalette.textPrimary)
                                 .contentTransition(.numericText())
-                            Text(l.speedUnitMs)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.55))
+                            Text(l.unitMs)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(VergePalette.textSecondary)
                         }
                     }
                 }
 
-                // Instrumental Ping History Chart + Min / Avg / Now row
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(l.heroPingHistory)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.55))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(VergePalette.textSecondary)
                         Spacer()
                         HStack(spacing: 16) {
-                            pingStatBadge(label: l.heroPingMin, value: "\(minP) \(l.speedUnitMs)")
-                            pingStatBadge(label: l.heroPingAvg, value: "\(avgP) \(l.speedUnitMs)")
-                            pingStatBadge(label: l.heroPingNow, value: "\(node.pingMs) \(l.speedUnitMs)", highlighted: true)
+                            pingStatBadge(label: l.heroPingMin, value: "\(minP) \(l.unitMs)")
+                            pingStatBadge(label: l.heroPingAvg, value: "\(avgP) \(l.unitMs)")
+                            pingStatBadge(label: l.heroPingNow, value: "\(node.pingMs) \(l.unitMs)", highlighted: true)
                         }
                     }
                     PingHistoryChart(samples: samples, tint: engine.theme.accentLight)
-                        .frame(height: 88)
+                        .frame(height: 92)
                 }
                 .padding(14)
                 .background(
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(Color.white.opacity(0.035))
-                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.07), lineWidth: 1))
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.white.opacity(0.03))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(VergePalette.hairline, lineWidth: 1))
                 )
             }
             .padding(20)
             .background(cardBackground)
 
-            // Active Route Pipeline Card
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(l.heroRouteTitle)
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.60))
+                        .foregroundColor(VergePalette.textSecondary)
                     Spacer()
                     Button {
                         openProxyEditor()
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "network.badge.shield.half.filled")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 11, weight: .medium))
                             Text(engine.customProxyEnabled && engine.hasValidCustomProxy ? l.proxyConfigure : l.proxyTitle)
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
@@ -1194,46 +1302,14 @@ struct ContentView: View {
                 }
 
                 HStack(spacing: 10) {
-                    routeStepPill(icon: "location.fill", title: engine.originRegion.title(engine.language), sub: l.originPrefix, active: true)
+                    routeStepPill(icon: "location", title: engine.originRegion.title(engine.language), sub: l.originPrefix, active: true)
                     Image(systemName: "arrow.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.32))
-                    routeStepPill(icon: "lock.shield.fill", title: node.city(engine.language), sub: node.country(engine.language), active: engine.state == .connected)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(VergePalette.textMuted)
+                    routeStepPill(icon: "lock.shield", title: node.city(engine.language), sub: node.country(engine.language), active: engine.state == .connected)
                     Image(systemName: "arrow.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.32))
-                    if engine.whitelistBypass {
-                        Button {
-                            withAnimation(.spring(duration: 0.28, bounce: 0)) { activeTab = .features }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "shield.lefthalf.filled.badge.checkmark")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(engine.theme.accentLight)
-                                Text(l.whitelistBadge)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(.white.opacity(0.88))
-                                if engine.state == .connected && !engine.activeTunnelSni.isEmpty {
-                                    Text(engine.activeTunnelSni)
-                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                        .foregroundColor(engine.theme.accentLight)
-                                        .padding(.horizontal, 5.5)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(engine.theme.accentMain.opacity(0.20)))
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .fill(engine.theme.accentDark.opacity(0.30))
-                                    .overlay(Capsule().strokeBorder(engine.theme.accentLight.opacity(0.42), lineWidth: 0.8))
-                            )
-                        }
-                        .buttonStyle(TactileScaleStyle())
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                    }
-
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(VergePalette.textMuted)
                     if engine.customProxyEnabled && engine.hasValidCustomProxy {
                         routeStepPill(icon: "network.badge.shield.half.filled",
                                       title: engine.customProxyHost,
@@ -1242,7 +1318,7 @@ struct ContentView: View {
                     } else {
                         routeStepPill(icon: "globe",
                                       title: engine.smartRouting ? l.heroDirectRu : l.heroEncryptedCh,
-                                      sub: engine.smartRouting ? "Smart Split" : "Direct US",
+                                      sub: engine.smartRouting ? "Smart Split" : "Direct",
                                       active: engine.smartRouting)
                     }
                 }
@@ -1253,50 +1329,53 @@ struct ContentView: View {
     }
 
     private func pingStatBadge(label: String, value: String, highlighted: Bool = false) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Text(label)
                 .font(.system(size: 11))
-                .foregroundColor(.white.opacity(0.45))
+                .foregroundColor(VergePalette.textMuted)
+                .lineLimit(1)
             Text(value)
                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
-                .foregroundColor(highlighted ? engine.theme.accentLight : .white.opacity(0.82))
+                .foregroundColor(highlighted ? engine.theme.accentLight : VergePalette.textPrimary)
+                .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func routeStepPill(icon: String, title: String, sub: String, active: Bool) -> some View {
         HStack(spacing: 9) {
             Image(systemName: icon)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundColor(active ? engine.theme.accentLight : .white.opacity(0.55))
-                .frame(width: 28, height: 28)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(active ? engine.theme.accentLight : VergePalette.textSecondary)
+                .frame(width: 26, height: 26)
                 .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(active ? engine.theme.accentMain.opacity(0.16) : Color.white.opacity(0.06))
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(active ? engine.theme.accentMain.opacity(0.14) : VergePalette.controlFill)
                 )
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(VergePalette.textPrimary)
                     .lineLimit(1)
                 Text(sub)
                     .font(.system(size: 10.5))
-                    .foregroundColor(.white.opacity(0.48))
+                    .foregroundColor(VergePalette.textMuted)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(0.045))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color.white.opacity(0.035))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(VergePalette.hairline, lineWidth: 1))
         )
     }
 
-    // MARK: - Tab 3: Built-in Apple-Style Speed Test (Ping, Download, Upload)
+    // MARK: - Tab 3: Built-in Speed Test (Ping, Download, Upload)
     private var speedStage: some View {
         let l = engine.l10n
         let viaVerge = engine.speedPhase == .idle ? (engine.state == .connected) : engine.speedWasViaVerge
@@ -1327,15 +1406,14 @@ struct ContentView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 16) {
-            // Header row with clean connection route pill
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(l.speedTitle)
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(.white)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(VergePalette.textPrimary)
                     Text(l.speedHintIdle)
                         .font(.system(size: 12.5))
-                        .foregroundColor(.white.opacity(0.52))
+                        .foregroundColor(VergePalette.textSecondary)
                 }
                 Spacer()
                 HStack(spacing: 6) {
@@ -1345,28 +1423,27 @@ struct ContentView: View {
                         reduceMotion: reduceMotion
                     )
                     Text(routeText)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.88))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(VergePalette.textPrimary)
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
                 .background(
                     Capsule()
-                        .fill(Color.white.opacity(0.07))
+                        .fill(VergePalette.controlFill)
                         .overlay(
                             Capsule().strokeBorder(
-                                viaVerge ? engine.theme.accentLight.opacity(0.38) : Color.white.opacity(0.10),
+                                viaVerge ? engine.theme.accentLight.opacity(0.36) : VergePalette.hairline,
                                 lineWidth: 1
                             )
                         )
                 )
             }
-            .padding(.top, 36)
+            .padding(.top, stageTopPadding)
 
-            // Main two-column stage: Left radial gauge + CTA, Right 3 metric cards + verdict
-            HStack(spacing: 18) {
+            HStack(spacing: 16) {
                 // Left card: 120fps Radial Speed Gauge + Action Pill
-                VStack(spacing: 14) {
+                VStack(spacing: 16) {
                     SpeedGaugeView(
                         mbps: engine.speedGaugeMbps,
                         phase: engine.speedPhase,
@@ -1390,35 +1467,34 @@ struct ContentView: View {
                                 .font(.system(size: 14.5, weight: .semibold))
                                 .contentTransition(.opacity)
                         }
-                        .foregroundColor(.white)
-                        .frame(width: 210, height: 46)
+                        .foregroundColor(engine.speedPhase.isRunning ? VergePalette.textPrimary : engine.theme.buttonForeground)
+                        .frame(width: 208, height: 44)
                         .background(
                             Capsule()
                                 .fill(
                                     engine.speedPhase.isRunning
-                                    ? LinearGradient(colors: [Color.white.opacity(0.16), Color.white.opacity(0.09)], startPoint: .top, endPoint: .bottom)
-                                    : LinearGradient(colors: [engine.theme.accentLight, engine.theme.accentDark], startPoint: .top, endPoint: .bottom)
+                                    ? LinearGradient(colors: [Color.white.opacity(0.14), Color.white.opacity(0.08)], startPoint: .top, endPoint: .bottom)
+                                    : LinearGradient(colors: [engine.theme.buttonTop, engine.theme.buttonBottom], startPoint: .top, endPoint: .bottom)
                                 )
                                 .overlay(
-                                    Capsule().strokeBorder(Color.white.opacity(engine.speedPhase.isRunning ? 0.18 : 0.35), lineWidth: 1)
+                                    Capsule().strokeBorder(Color.white.opacity(engine.speedPhase.isRunning ? 0.16 : 0.24), lineWidth: 1)
                                 )
                         )
-                        .shadow(color: engine.speedPhase.isRunning ? .clear : engine.theme.accentMain.opacity(0.28), radius: 12, y: 4)
                     }
                     .buttonStyle(TactileScaleStyle())
                 }
-                .padding(.vertical, 22)
+                .padding(.vertical, 20)
                 .padding(.horizontal, 24)
-                .frame(width: 344, height: 378)
+                .frame(width: 344, height: 376)
                 .background(cardBackground)
 
-                // Right column: Ping, Download, Upload cards + human-readable summary
+                // Right column: Ping, Download, Upload + clean verdict footer
                 VStack(spacing: 12) {
                     speedMetricCard(
                         icon: "waveform.path.ecg",
                         title: l.speedPingLabel,
-                        valueText: engine.speedPingMs.map { "\($0)" } ?? "—",
-                        unit: engine.speedPingMs != nil ? l.speedUnitMs : "",
+                        valueText: engine.speedPingMs.map { "\($0)" } ?? "--",
+                        unit: engine.speedPingMs != nil ? l.unitMs : "",
                         isActive: engine.speedPhase == .ping,
                         samples: [],
                         tint: engine.theme.accentLight
@@ -1444,26 +1520,25 @@ struct ContentView: View {
                         tint: engine.theme.accentLight
                     )
 
-                    // Bottom human-readable verdict pill
                     HStack(spacing: 10) {
-                        Image(systemName: engine.speedPhase == .done ? "checkmark.circle.fill" : "sparkles")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(engine.speedPhase == .done ? engine.theme.accentLight : .white.opacity(0.42))
+                        Image(systemName: engine.speedPhase == .done ? "checkmark.circle.fill" : "gauge.with.dots.needle.67percent")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(engine.speedPhase == .done ? engine.theme.accentLight : VergePalette.textMuted)
                         Text(speedVerdictText)
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.white.opacity(engine.speedPhase == .done ? 0.88 : 0.50))
+                            .foregroundColor(engine.speedPhase == .done ? VergePalette.textPrimary : VergePalette.textSecondary)
                             .lineLimit(2)
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 15)
+                    .padding(.horizontal, 14)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 54)
+                    .frame(height: 52)
                     .background(
-                        RoundedRectangle(cornerRadius: 16)
-                            .fill(engine.speedPhase == .done ? engine.theme.accentDark.opacity(0.24) : Color.white.opacity(0.04))
+                        RoundedRectangle(cornerRadius: 14)
+                            .fill(engine.speedPhase == .done ? engine.theme.accentDark.opacity(0.22) : VergePalette.surface.opacity(0.82))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 16)
-                                    .strokeBorder(engine.speedPhase == .done ? engine.theme.accentLight.opacity(0.32) : Color.white.opacity(0.07), lineWidth: 1)
+                                RoundedRectangle(cornerRadius: 14)
+                                    .strokeBorder(engine.speedPhase == .done ? engine.theme.accentLight.opacity(0.32) : VergePalette.hairline, lineWidth: 1)
                             )
                     )
                 }
@@ -1476,7 +1551,7 @@ struct ContentView: View {
     }
 
     private func formatMbpsValue(_ v: Double?) -> String {
-        guard let v = v else { return "—" }
+        guard let v = v else { return "--" }
         if v >= 100 { return String(format: "%.0f", v) }
         return String(format: "%.1f", v)
     }
@@ -1486,7 +1561,7 @@ struct ContentView: View {
         guard engine.speedPhase == .done, let down = engine.speedDownMbps else {
             return engine.speedPhase.isRunning
                 ? (engine.language == .ru ? "Идёт живой замер канала…" : "Measuring live connection…")
-                : l.speedHintIdle
+                : l.speedFooterIdle
         }
         if down >= 40 { return l.speedVerdictFast }
         if down >= 15 { return l.speedVerdictGood }
@@ -1497,29 +1572,29 @@ struct ContentView: View {
                                  isActive: Bool, samples: [Double], tint: Color) -> some View {
         HStack(spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(isActive ? engine.theme.accentMain.opacity(0.24) : Color.white.opacity(0.06))
-                    .frame(width: 42, height: 42)
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(isActive ? engine.theme.accentMain.opacity(0.18) : VergePalette.controlFill)
+                    .frame(width: 40, height: 40)
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(isActive ? engine.theme.accentLight : .white.opacity(0.75))
+                    .font(.system(size: 15.5, weight: .medium))
+                    .foregroundColor(isActive ? engine.theme.accentLight : VergePalette.textSecondary)
             }
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white.opacity(0.55))
+                    .foregroundColor(VergePalette.textSecondary)
 
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(valueText)
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .font(.system(size: 24, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(.white)
+                        .foregroundColor(valueText == "--" ? VergePalette.textMuted : VergePalette.textPrimary)
                         .contentTransition(.numericText())
                     if !unit.isEmpty {
                         Text(unit)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.55))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(VergePalette.textSecondary)
                     }
                 }
             }
@@ -1528,7 +1603,7 @@ struct ContentView: View {
 
             if samples.count > 1 {
                 MiniSparkline(values: samples, tint: tint)
-                    .frame(width: 94, height: 30)
+                    .frame(width: 92, height: 30)
                     .transition(.opacity)
             }
         }
@@ -1536,136 +1611,90 @@ struct ContentView: View {
         .frame(maxWidth: .infinity)
         .frame(height: 96)
         .background(
-            RoundedRectangle(cornerRadius: 18)
-                .fill(isActive ? engine.theme.accentDark.opacity(0.28) : Color(red: 0.06, green: 0.08, blue: 0.07).opacity(0.86))
+            RoundedRectangle(cornerRadius: 16)
+                .fill(isActive ? engine.theme.accentDark.opacity(0.24) : VergePalette.surface.opacity(0.90))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 18)
+                    RoundedRectangle(cornerRadius: 16)
                         .strokeBorder(
-                            isActive ? engine.theme.accentLight.opacity(0.62) : Color.white.opacity(0.09),
-                            lineWidth: isActive ? 1.3 : 1.0
+                            isActive ? engine.theme.accentLight.opacity(0.48) : VergePalette.hairline,
+                            lineWidth: 1
                         )
                 )
         )
         .animation(.easeOut(duration: 0.2), value: isActive)
     }
 
-    // MARK: - Tab 4: 100% Real Engine-Wired VPN Features (Zero Fake Toggles)
+    // MARK: - Tab 4: Features (Rhythmic 3-tier hierarchy + themed VergeToggleStyle)
     private var featuresStage: some View {
         let l = engine.l10n
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(l.featuresTitle)
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(.white)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(VergePalette.textPrimary)
                     Text(l.featuresSub)
-                        .font(.system(size: 12))
-                        .foregroundColor(.white.opacity(0.55))
+                        .font(.system(size: 12.5))
+                        .foregroundColor(VergePalette.textSecondary)
                 }
                 Spacer()
                 if engine.state == .connected {
                     HStack(spacing: 12) {
                         liveMiniStat(label: l.liveStatsAds, value: "\(engine.blockedAdsCount)", tint: engine.theme.accentLight)
-                        liveMiniStat(label: l.liveStatsVpn, value: "\(engine.vpnConnsCount)", tint: .white.opacity(0.85))
-                        liveMiniStat(label: l.liveStatsDirect, value: "\(engine.directConnsCount)", tint: .white.opacity(0.62))
+                        liveMiniStat(label: l.liveStatsVpn, value: "\(engine.vpnConnsCount)", tint: VergePalette.textPrimary)
+                        liveMiniStat(label: l.liveStatsDirect, value: "\(engine.directConnsCount)", tint: VergePalette.textSecondary)
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                    .frame(height: 32)
                     .background(
                         Capsule()
-                            .fill(Color.white.opacity(0.055))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
+                            .fill(VergePalette.controlFill)
+                            .overlay(Capsule().strokeBorder(VergePalette.hairline, lineWidth: 1))
                     )
                     .transition(.opacity)
                 }
             }
-            .padding(.top, 26)
+            .padding(.top, stageTopPadding)
 
-            // Featured Smart Split Card (Russian everyday services direct)
+            // Tier 1: Primary routing modes (2-column cards)
             HStack(spacing: 12) {
-                featureIcon("wand.and.stars")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(l.smartModeTitle)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundColor(.white)
-                    Text(l.smartModeDesc)
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.white.opacity(0.55))
-                }
-                Spacer(minLength: 8)
-                Toggle("", isOn: $engine.smartRouting)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(engine.theme.accentMain)
+                primaryModeCard(
+                    icon: "wand.and.stars",
+                    title: l.smartModeTitle,
+                    desc: l.smartModeDesc,
+                    badge: nil,
+                    highlighted: engine.smartRouting,
+                    isOn: $engine.smartRouting
+                )
+
+                primaryModeCard(
+                    icon: "antenna.radiowaves.left.and.right",
+                    title: l.whitelistTitle,
+                    desc: l.whitelistDesc,
+                    badge: (engine.whitelistBypass && engine.state == .connected && !engine.activeTunnelSni.isEmpty) ? engine.activeTunnelSni : nil,
+                    highlighted: engine.whitelistBypass,
+                    isOn: $engine.whitelistBypass
+                )
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .background(cardBackground)
 
-            // Compact Whitelist Bypass Card (SNI fragmentation + Russian whitelist SNI cascade for cellular hotspot)
+            // Tier 2: Custom Residential SOCKS5 Proxy over VPN
             HStack(spacing: 12) {
-                featureIcon("antenna.radiowaves.left.and.right")
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 7) {
-                        Text(l.whitelistTitle)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(.white)
-                        if engine.whitelistBypass && engine.state == .connected && !engine.activeTunnelSni.isEmpty {
-                            Text(engine.activeTunnelSni)
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                .foregroundColor(engine.theme.accentLight)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(engine.theme.accentMain.opacity(0.20)))
-                        }
-                    }
-                    Text(l.whitelistDesc)
-                        .font(.system(size: 11.5))
-                        .foregroundColor(engine.whitelistBypass ? engine.theme.accentLight.opacity(0.88) : .white.opacity(0.55))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Toggle("", isOn: $engine.whitelistBypass)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(engine.theme.accentMain)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .background(
-                RoundedRectangle(cornerRadius: 22)
-                    .fill(engine.whitelistBypass
-                          ? engine.theme.accentDark.opacity(0.24)
-                          : Color(red: 0.058, green: 0.078, blue: 0.068).opacity(0.88))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22)
-                            .strokeBorder(
-                                engine.whitelistBypass
-                                ? engine.theme.accentLight.opacity(0.45)
-                                : Color.white.opacity(0.09),
-                                lineWidth: 1
-                            )
-                    )
-            )
-
-            // Featured Custom Residential SOCKS5 Proxy over VPN Card
-            HStack(spacing: 12) {
-                featureIcon("network.badge.shield.half.filled")
+                featureIcon("network.badge.shield.half.filled", active: engine.customProxyEnabled && engine.hasValidCustomProxy)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 7) {
                         Text(l.proxyTitle)
                             .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(VergePalette.textPrimary)
                         Text("SOCKS5")
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                            .foregroundColor(engine.theme.accentLight)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundColor(VergePalette.textSecondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(engine.theme.accentMain.opacity(0.18)))
+                            .background(RoundedRectangle(cornerRadius: 5).fill(VergePalette.controlFill))
                     }
                     Text(engine.customProxyShortSummary)
                         .font(.system(size: 11.5))
-                        .foregroundColor(engine.customProxyEnabled && engine.hasValidCustomProxy ? engine.theme.accentLight.opacity(0.92) : .white.opacity(0.55))
+                        .foregroundColor(engine.customProxyEnabled && engine.hasValidCustomProxy ? engine.theme.accentLight : VergePalette.textSecondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
@@ -1675,17 +1704,17 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 11, weight: .medium))
                         Text(l.proxyConfigure)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 12, weight: .medium))
                     }
-                    .foregroundColor(.white)
+                    .foregroundColor(VergePalette.textPrimary)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
+                    .frame(height: 30)
                     .background(
-                        Capsule()
-                            .fill(Color.white.opacity(0.10))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(VergePalette.controlHover)
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(VergePalette.hairline, lineWidth: 1))
                     )
                 }
                 .buttonStyle(TactileScaleStyle())
@@ -1701,69 +1730,149 @@ struct ContentView: View {
                     }
                 ))
                 .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(engine.theme.accentMain)
+                .toggleStyle(VergeToggleStyle(theme: engine.theme))
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .background(
-                RoundedRectangle(cornerRadius: 22)
+                RoundedRectangle(cornerRadius: 16)
                     .fill(engine.customProxyEnabled && engine.hasValidCustomProxy
-                          ? engine.theme.accentDark.opacity(0.24)
-                          : Color(red: 0.058, green: 0.078, blue: 0.068).opacity(0.88))
+                          ? engine.theme.accentDark.opacity(0.20)
+                          : VergePalette.surface.opacity(0.90))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 22)
+                        RoundedRectangle(cornerRadius: 16)
                             .strokeBorder(
                                 engine.customProxyEnabled && engine.hasValidCustomProxy
-                                ? engine.theme.accentLight.opacity(0.45)
-                                : Color.white.opacity(0.09),
+                                ? engine.theme.accentLight.opacity(0.38)
+                                : VergePalette.hairline,
                                 lineWidth: 1
                             )
                     )
             )
 
-            // 2x2 Real Engine-Wired Controls (with live status tags)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                featureCard(
+            // Tier 3: Unified System Controls Panel (4 crisp rows with hairline separators - no card-grid slop)
+            VStack(spacing: 0) {
+                systemControlRow(
                     icon: "macbook.and.iphone",
                     title: l.tunModeTitle,
                     desc: l.tunModeDesc,
-                    badge: engine.state == .connected ? (engine.tunActive ? l.tunActiveTag : l.tunStandbyTag) : nil,
+                    badge: engine.state == .connected
+                        ? (engine.tunActive ? l.tunActiveTag : l.tunStandbyTag)
+                        : (!engine.isPromoBuild ? (engine.tunServiceInstalled ? l.tunReadyTag : l.tunSetupTag) : nil),
                     isOn: $engine.tunMode
                 )
-                featureCard(
+                Divider().background(VergePalette.hairline).padding(.horizontal, 16)
+                systemControlRow(
                     icon: "nosign",
                     title: l.adBlockTitle,
                     desc: l.adBlockDesc,
                     badge: (engine.state == .connected && engine.blockedAdsCount > 0) ? "\(engine.blockedAdsCount)" : nil,
                     isOn: $engine.adBlock
                 )
-                featureCard(
+                Divider().background(VergePalette.hairline).padding(.horizontal, 16)
+                systemControlRow(
                     icon: "shield.lefthalf.filled",
                     title: l.cleanDnsTitle,
                     desc: l.cleanDnsDesc,
                     badge: nil,
                     isOn: $engine.cleanDns
                 )
-                featureCard(
-                    icon: "bolt.circle.fill",
+                Divider().background(VergePalette.hairline).padding(.horizontal, 16)
+                systemControlRow(
+                    icon: "bolt.circle",
                     title: l.autoConnTitle,
                     desc: l.autoConnDesc,
                     badge: nil,
                     isOn: $engine.autoConnect
                 )
             }
+            .background(cardBackground)
 
             Spacer()
         }
         .padding(.horizontal, 32)
     }
 
+    private func primaryModeCard(icon: String, title: String, desc: String, badge: String?, highlighted: Bool, isOn: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                featureIcon(icon, active: highlighted)
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundColor(engine.theme.accentLight)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(engine.theme.accentMain.opacity(0.18)))
+                }
+                Spacer()
+                Toggle("", isOn: isOn)
+                    .labelsHidden()
+                    .toggleStyle(VergeToggleStyle(theme: engine.theme))
+            }
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundColor(VergePalette.textPrimary)
+            Text(desc)
+                .font(.system(size: 11.5))
+                .foregroundColor(VergePalette.textSecondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(highlighted ? engine.theme.accentDark.opacity(0.18) : VergePalette.surface.opacity(0.90))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(highlighted ? engine.theme.accentLight.opacity(0.36) : VergePalette.hairline, lineWidth: 1)
+                )
+        )
+    }
+
+    private func systemControlRow(icon: String, title: String, desc: String, badge: String?, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 14.5, weight: .medium))
+                .foregroundColor(isOn.wrappedValue ? engine.theme.accentLight : VergePalette.textSecondary)
+                .frame(width: 24)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 7) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(VergePalette.textPrimary)
+                    if let badge {
+                        Text(badge)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundColor(engine.theme.accentLight)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(engine.theme.accentMain.opacity(0.16)))
+                    }
+                }
+                Text(desc)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(VergePalette.textSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(VergeToggleStyle(theme: engine.theme))
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 54)
+    }
+
     private func liveMiniStat(label: String, value: String, tint: Color) -> some View {
         HStack(spacing: 4) {
             Text(label)
                 .font(.system(size: 10.5))
-                .foregroundColor(.white.opacity(0.46))
+                .foregroundColor(VergePalette.textMuted)
             Text(value)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
@@ -1772,7 +1881,7 @@ struct ContentView: View {
         }
     }
 
-    private func openProxyEditor() {
+    private func syncProxyDraftFromEngine() {
         draftHost = engine.customProxyHost
         draftPort = engine.customProxyPort
         draftUser = engine.customProxyUser
@@ -1781,14 +1890,18 @@ struct ContentView: View {
         draftQuickPaste = ""
         draftError = nil
         draftShowPass = false
-        withAnimation(.spring(duration: 0.28, bounce: 0)) {
+    }
+
+    private func openProxyEditor() {
+        syncProxyDraftFromEngine()
+        withAnimation(.spring(duration: 0.26, bounce: 0)) {
             engine.showProxySheet = true
         }
     }
 
     private func applyQuickPaste(_ text: String) {
         if let parsed = KestrelEngine.parseProxyString(text) {
-            withAnimation(.easeOut(duration: 0.16)) {
+            withAnimation(.easeOut(duration: 0.14)) {
                 draftHost = parsed.host
                 draftPort = parsed.port
                 draftUser = parsed.user
@@ -1798,55 +1911,176 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Glass Sheet Overlay: One-Time TUN LaunchDaemon Setup
+    private var tunInstallOverlay: some View {
+        let l = engine.l10n
+        return ZStack {
+            Color.black.opacity(0.68)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    if !engine.isInstallingTunService {
+                        withAnimation(.easeOut(duration: 0.18)) { engine.showTunInstallPrompt = false }
+                    }
+                }
+
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    featureIcon("macbook.and.iphone", active: true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(l.tunSheetTitle)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(VergePalette.textPrimary)
+                        Text(l.tunSheetSub)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(VergePalette.textSecondary)
+                    }
+                    Spacer()
+                    if !engine.isInstallingTunService {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.18)) { engine.showTunInstallPrompt = false }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(VergePalette.textSecondary)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(VergePalette.controlFill))
+                        }
+                        .buttonStyle(TactileScaleStyle())
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark.shield")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(engine.theme.accentLight)
+                            .frame(width: 20)
+                            .padding(.top, 1)
+                        Text(l.tunSheetExplain)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(VergePalette.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Divider().background(VergePalette.hairline)
+
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "bolt")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundColor(VergePalette.textSecondary)
+                            .frame(width: 20)
+                            .padding(.top, 1)
+                        Text(l.tunSheetNoteProxy)
+                            .font(.system(size: 12))
+                            .foregroundColor(VergePalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(14)
+                .background(
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(VergePalette.controlFill)
+                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(VergePalette.hairline, lineWidth: 1))
+                )
+
+                HStack(spacing: 10) {
+                    Spacer()
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) { engine.showTunInstallPrompt = false }
+                    } label: {
+                        Text(l.proxyCancelBtn)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(VergePalette.textSecondary)
+                            .padding(.horizontal, 16)
+                            .frame(height: 38)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(VergePalette.controlFill))
+                    }
+                    .buttonStyle(TactileScaleStyle())
+                    .disabled(engine.isInstallingTunService)
+
+                    Button {
+                        engine.installTunService()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if engine.isInstallingTunService {
+                                ProgressView()
+                                    .scaleEffect(0.6)
+                                    .frame(width: 14, height: 14)
+                            }
+                            Text(engine.isInstallingTunService ? l.tunInstallingBtn : l.tunInstallBtn)
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundColor(engine.theme.buttonForeground)
+                        .padding(.horizontal, 20)
+                        .frame(height: 38)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(LinearGradient(colors: [engine.theme.buttonTop, engine.theme.buttonBottom], startPoint: .top, endPoint: .bottom))
+                                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+                        )
+                    }
+                    .buttonStyle(TactileScaleStyle())
+                    .disabled(engine.isInstallingTunService)
+                }
+            }
+            .padding(22)
+            .frame(width: 520)
+            .background(
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(VergePalette.surfaceElevated.opacity(0.98))
+                    .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(VergePalette.hairlineStrong, lineWidth: 1))
+            )
+            .shadow(color: .black.opacity(0.64), radius: 34, y: 14)
+        }
+    }
+
     // MARK: - Glass Sheet Overlay: Configure Custom Residential SOCKS5 Proxy
     private var customProxyOverlay: some View {
         let l = engine.l10n
         return ZStack {
-            Color.black.opacity(0.64)
+            Color.black.opacity(0.68)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    withAnimation(.easeOut(duration: 0.2)) { engine.showProxySheet = false }
+                    withAnimation(.easeOut(duration: 0.18)) { engine.showProxySheet = false }
                 }
 
             VStack(alignment: .leading, spacing: 14) {
-                // Header
                 HStack(spacing: 12) {
-                    featureIcon("network.badge.shield.half.filled")
+                    featureIcon("network.badge.shield.half.filled", active: true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(l.proxyTitle)
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundColor(.white)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(VergePalette.textPrimary)
                         Text(l.proxySheetSub)
                             .font(.system(size: 11.5))
-                            .foregroundColor(.white.opacity(0.55))
+                            .foregroundColor(VergePalette.textSecondary)
                     }
                     Spacer()
                     Button {
                         withAnimation(.easeOut(duration: 0.18)) { engine.showProxySheet = false }
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(.white.opacity(0.65))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(VergePalette.textSecondary)
                             .frame(width: 30, height: 30)
-                            .background(Circle().fill(Color.white.opacity(0.08)))
+                            .background(Circle().fill(VergePalette.controlFill))
                     }
                     .buttonStyle(TactileScaleStyle())
                 }
 
-                // Quick Paste row
                 VStack(alignment: .leading, spacing: 6) {
                     Text(l.proxyQuickPaste)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.62))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(VergePalette.textSecondary)
 
                     HStack(spacing: 8) {
                         Image(systemName: "doc.on.clipboard")
                             .font(.system(size: 13))
-                            .foregroundColor(engine.theme.accentLight.opacity(0.85))
+                            .foregroundColor(VergePalette.textMuted)
                         TextField(l.proxyQuickHint, text: $draftQuickPaste)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5, design: .monospaced))
-                            .foregroundColor(.white)
+                            .foregroundColor(VergePalette.textPrimary)
                             .onChange(of: draftQuickPaste) { _, val in
                                 applyQuickPaste(val)
                             }
@@ -1858,36 +2092,37 @@ struct ContentView: View {
                         } label: {
                             Text(l.proxyPasteBtn)
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.black)
+                                .foregroundColor(engine.theme.buttonForeground)
                                 .padding(.horizontal, 11)
-                                .padding(.vertical, 5)
-                                .background(Capsule().fill(engine.theme.accentLight))
+                                .frame(height: 26)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .fill(LinearGradient(colors: [engine.theme.buttonTop, engine.theme.buttonBottom], startPoint: .top, endPoint: .bottom))
+                                )
                         }
                         .buttonStyle(TactileScaleStyle())
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 40)
                     .background(
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(Color.white.opacity(0.06))
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(engine.theme.accentLight.opacity(0.26), lineWidth: 1))
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(VergePalette.controlFill)
+                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(engine.theme.accentLight.opacity(0.28), lineWidth: 1))
                     )
                 }
 
-                // Host + Port
                 HStack(spacing: 10) {
                     proxyField(label: l.proxyHostLabel, placeholder: "203.0.113.42", text: $draftHost, mono: true)
                     proxyField(label: l.proxyPortLabel, placeholder: "50101", text: $draftPort, mono: true)
                         .frame(width: 130)
                 }
 
-                // Username + Password
                 HStack(spacing: 10) {
                     proxyField(label: l.proxyUserLabel, placeholder: "username", text: $draftUser, mono: true)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(l.proxyPassLabel)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(.white.opacity(0.55))
+                            .foregroundColor(VergePalette.textSecondary)
                         HStack(spacing: 6) {
                             Group {
                                 if draftShowPass {
@@ -1898,40 +2133,38 @@ struct ContentView: View {
                             }
                             .textFieldStyle(.plain)
                             .font(.system(size: 13, design: .monospaced))
-                            .foregroundColor(.white)
+                            .foregroundColor(VergePalette.textPrimary)
 
                             Button {
                                 draftShowPass.toggle()
                             } label: {
                                 Image(systemName: draftShowPass ? "eye.slash" : "eye")
                                     .font(.system(size: 12))
-                                    .foregroundColor(.white.opacity(0.50))
+                                    .foregroundColor(VergePalette.textMuted)
                             }
                             .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 12)
                         .frame(height: 38)
                         .background(
-                            RoundedRectangle(cornerRadius: 12)
-                                .fill(Color.white.opacity(0.06))
-                                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.11), lineWidth: 1))
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(VergePalette.controlFill)
+                                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(VergePalette.hairline, lineWidth: 1))
                         )
                     }
                 }
 
-                // Mode selector (All VPN traffic vs AI only)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(l.proxyModeLabel)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.62))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(VergePalette.textSecondary)
 
                     HStack(spacing: 10) {
                         proxyModeTile(mode: .all, icon: "globe", title: l.proxyModeAll, desc: l.proxyModeAllDesc)
-                        proxyModeTile(mode: .ai,  icon: "sparkles", title: l.proxyModeAi, desc: l.proxyModeAiDesc)
+                        proxyModeTile(mode: .ai,  icon: "cpu", title: l.proxyModeAi, desc: l.proxyModeAiDesc)
                     }
                 }
 
-                // Test Proxy row + live status
                 HStack(spacing: 10) {
                     Button {
                         engine.testCustomProxy(host: draftHost, port: draftPort, user: draftUser, pass: draftPass)
@@ -1942,19 +2175,19 @@ struct ContentView: View {
                                     .scaleEffect(0.6)
                                     .frame(width: 14, height: 14)
                             } else {
-                                Image(systemName: "bolt.horizontal.circle.fill")
-                                    .font(.system(size: 13))
+                                Image(systemName: "bolt.horizontal")
+                                    .font(.system(size: 12.5, weight: .medium))
                             }
                             Text(engine.proxyCheckState == .testing ? l.proxyTesting : l.proxyTestBtn)
-                                .font(.system(size: 12.5, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .medium))
                         }
-                        .foregroundColor(.white)
+                        .foregroundColor(VergePalette.textPrimary)
                         .padding(.horizontal, 14)
                         .frame(height: 36)
                         .background(
-                            Capsule()
-                                .fill(Color.white.opacity(0.10))
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(VergePalette.controlHover)
+                                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(VergePalette.hairline, lineWidth: 1))
                         )
                     }
                     .buttonStyle(TactileScaleStyle())
@@ -1967,10 +2200,9 @@ struct ContentView: View {
                 if let err = draftError {
                     Text(err)
                         .font(.system(size: 11.5))
-                        .foregroundColor(Color(red: 1.0, green: 0.45, blue: 0.45))
+                        .foregroundColor(VergePalette.danger)
                 }
 
-                // Bottom action buttons
                 HStack(spacing: 10) {
                     if engine.hasValidCustomProxy {
                         Button {
@@ -1979,11 +2211,11 @@ struct ContentView: View {
                             withAnimation(.easeOut(duration: 0.18)) { engine.showProxySheet = false }
                         } label: {
                             Text(l.proxyClearBtn)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundColor(Color(red: 1.0, green: 0.48, blue: 0.48))
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundColor(VergePalette.danger)
                                 .padding(.horizontal, 14)
-                                .frame(height: 40)
-                                .background(Capsule().fill(Color.red.opacity(0.12)))
+                                .frame(height: 38)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(VergePalette.danger.opacity(0.12)))
                         }
                         .buttonStyle(TactileScaleStyle())
                     }
@@ -1995,10 +2227,10 @@ struct ContentView: View {
                     } label: {
                         Text(l.proxyCancelBtn)
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.white.opacity(0.72))
-                            .padding(.horizontal, 18)
-                            .frame(height: 40)
-                            .background(Capsule().fill(Color.white.opacity(0.08)))
+                            .foregroundColor(VergePalette.textSecondary)
+                            .padding(.horizontal, 16)
+                            .frame(height: 38)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(VergePalette.controlFill))
                     }
                     .buttonStyle(TactileScaleStyle())
 
@@ -2014,28 +2246,28 @@ struct ContentView: View {
                         withAnimation(.spring(duration: 0.24, bounce: 0)) { engine.showProxySheet = false }
                     } label: {
                         Text(l.proxySaveBtn)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 22)
-                            .frame(height: 40)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(engine.theme.buttonForeground)
+                            .padding(.horizontal, 20)
+                            .frame(height: 38)
                             .background(
-                                Capsule()
-                                    .fill(LinearGradient(colors: [engine.theme.accentLight, engine.theme.accentDark], startPoint: .top, endPoint: .bottom))
-                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.32), lineWidth: 1))
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(LinearGradient(colors: [engine.theme.buttonTop, engine.theme.buttonBottom], startPoint: .top, endPoint: .bottom))
+                                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
                             )
                     }
                     .buttonStyle(TactileScaleStyle())
                 }
                 .padding(.top, 2)
             }
-            .padding(24)
+            .padding(22)
             .frame(width: 600)
             .background(
-                RoundedRectangle(cornerRadius: 24)
-                    .fill(Color(red: 0.055, green: 0.075, blue: 0.065).opacity(0.97))
-                    .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(engine.theme.accentLight.opacity(0.24), lineWidth: 1))
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(VergePalette.surfaceElevated.opacity(0.98))
+                    .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(VergePalette.hairlineStrong, lineWidth: 1))
             )
-            .shadow(color: .black.opacity(0.68), radius: 34, y: 14)
+            .shadow(color: .black.opacity(0.64), radius: 34, y: 14)
         }
     }
 
@@ -2043,17 +2275,17 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundColor(.white.opacity(0.55))
+                .foregroundColor(VergePalette.textSecondary)
             TextField(placeholder, text: text)
                 .textFieldStyle(.plain)
                 .font(mono ? .system(size: 13, design: .monospaced) : .system(size: 13))
-                .foregroundColor(.white)
+                .foregroundColor(VergePalette.textPrimary)
                 .padding(.horizontal, 12)
                 .frame(height: 38)
                 .background(
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(Color.white.opacity(0.06))
-                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.11), lineWidth: 1))
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(VergePalette.controlFill)
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(VergePalette.hairline, lineWidth: 1))
                 )
         }
     }
@@ -2061,31 +2293,31 @@ struct ContentView: View {
     private func proxyModeTile(mode: CustomProxyMode, icon: String, title: String, desc: String) -> some View {
         let active = (draftMode == mode)
         return Button {
-            withAnimation(.easeOut(duration: 0.16)) { draftMode = mode }
+            withAnimation(.easeOut(duration: 0.14)) { draftMode = mode }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Image(systemName: icon)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(active ? engine.theme.accentLight : .white.opacity(0.6))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(active ? engine.theme.accentLight : VergePalette.textSecondary)
                     Text(title)
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(VergePalette.textPrimary)
                 }
                 Text(desc)
                     .font(.system(size: 10.5))
-                    .foregroundColor(.white.opacity(0.52))
+                    .foregroundColor(VergePalette.textSecondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(11)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(active ? engine.theme.accentDark.opacity(0.36) : Color.white.opacity(0.05))
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(active ? engine.theme.accentDark.opacity(0.28) : VergePalette.controlFill)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(active ? engine.theme.accentLight.opacity(0.65) : Color.white.opacity(0.09), lineWidth: 1.1)
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(active ? engine.theme.accentLight.opacity(0.55) : VergePalette.hairline, lineWidth: 1)
                     )
             )
         }
@@ -2102,101 +2334,73 @@ struct ContentView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 12))
                     .foregroundColor(engine.theme.accentLight)
-                Text("\(country)\(city.isEmpty ? "" : ", \(city)") · \(isp) · \(ip) · \(pingMs)\(engine.l10n.speedUnitMs)")
+                Text("\(country)\(city.isEmpty ? "" : ", \(city)") · \(isp) · \(ip) · \(pingMs) \(engine.l10n.unitMs)")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.white.opacity(0.88))
+                    .foregroundColor(VergePalette.textPrimary)
                     .lineLimit(1)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Capsule().fill(engine.theme.accentDark.opacity(0.30)))
+            .background(RoundedRectangle(cornerRadius: 8).fill(engine.theme.accentDark.opacity(0.28)))
         case .failed(let msg):
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11.5))
-                    .foregroundColor(Color(red: 1.0, green: 0.48, blue: 0.45))
+                    .foregroundColor(VergePalette.danger)
                 Text(msg)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(Color(red: 1.0, green: 0.56, blue: 0.54))
+                    .foregroundColor(VergePalette.danger)
                     .lineLimit(1)
             }
         }
     }
 
-    private func featureIcon(_ name: String) -> some View {
+    private func featureIcon(_ name: String, active: Bool = true) -> some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(engine.theme.accentMain.opacity(0.16))
-                .frame(width: 34, height: 34)
+            RoundedRectangle(cornerRadius: 9)
+                .fill(active ? engine.theme.accentMain.opacity(0.14) : VergePalette.controlFill)
+                .frame(width: 32, height: 32)
             Image(systemName: name)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(engine.theme.accentLight)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(active ? engine.theme.accentLight : VergePalette.textSecondary)
         }
-    }
-
-    private func featureCard(icon: String, title: String, desc: String, badge: String?, isOn: Binding<Bool>) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                featureIcon(icon)
-                if let badge {
-                    Text(badge)
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(engine.theme.accentLight)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(engine.theme.accentMain.opacity(0.16)))
-                }
-                Spacer()
-                Toggle("", isOn: isOn)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(engine.theme.accentMain)
-            }
-            Text(title)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundColor(.white)
-            Text(desc)
-                .font(.system(size: 11.5))
-                .foregroundColor(.white.opacity(0.52))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground)
     }
 
     // MARK: - Tab 5: Settings (Language, Themes, Access Key, Shortcuts - region auto-detected by IP in background)
     private var settingsStage: some View {
         let l = engine.l10n
-        return VStack(alignment: .leading, spacing: 14) {
-            Text(l.settingsTitle)
-                .font(.system(size: 22, weight: .bold))
-                .foregroundColor(.white)
-                .padding(.top, 36)
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(l.settingsTitle)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundColor(VergePalette.textPrimary)
+                Text(engine.language == .ru ? "Оформление, доступ и управление с клавиатуры" : "Appearance, access key, and keyboard controls")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(VergePalette.textSecondary)
+            }
+            .padding(.top, stageTopPadding)
 
             HStack(alignment: .top, spacing: 16) {
                 // Left column: Language + Color Theme
                 VStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(l.languageLabel)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.60))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(VergePalette.textSecondary)
 
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             ForEach(AppLanguage.allCases) { lang in
                                 let active = (engine.language == lang)
                                 Button {
-                                    withAnimation(.easeOut(duration: 0.16)) { engine.language = lang }
+                                    withAnimation(.easeOut(duration: 0.14)) { engine.language = lang }
                                 } label: {
                                     Text(lang.displayName)
-                                        .font(.system(size: 13.5, weight: active ? .semibold : .regular))
-                                        .foregroundColor(active ? .black : .white.opacity(0.80))
-                                        .frame(maxWidth: .infinity, minHeight: 40)
+                                        .font(.system(size: 13, weight: active ? .semibold : .regular))
+                                        .foregroundColor(active ? Color(red: 0.06, green: 0.07, blue: 0.08) : VergePalette.textPrimary)
+                                        .frame(maxWidth: .infinity, minHeight: 38)
                                         .background(
                                             RoundedRectangle(cornerRadius: 10)
-                                                .fill(active ? Color.white : Color.white.opacity(0.07))
+                                                .fill(active ? Color.white.opacity(0.95) : VergePalette.controlFill)
                                         )
                                 }
                                 .buttonStyle(TactileScaleStyle())
@@ -2209,40 +2413,40 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text(l.themeLabel)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.60))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(VergePalette.textSecondary)
                             Spacer()
                             if let iconImg = EarthAssetCache.icon(for: engine.theme) {
                                 Image(nsImage: iconImg)
                                     .resizable()
                                     .aspectRatio(contentMode: .fit)
-                                    .frame(width: 30, height: 30)
+                                    .frame(width: 28, height: 28)
                                     .id(engine.theme)
-                                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                                    .transition(.opacity.combined(with: .scale(scale: 0.88)))
                             }
                         }
 
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             ForEach(AppTheme.allCases) { th in
                                 let active = (engine.theme == th)
                                 Button {
-                                    withAnimation(.easeOut(duration: 0.20)) { engine.theme = th }
+                                    withAnimation(.easeOut(duration: 0.18)) { engine.theme = th }
                                 } label: {
                                     HStack(spacing: 7) {
                                         Circle()
                                             .fill(th.accentMain)
-                                            .frame(width: 12, height: 12)
+                                            .frame(width: 10, height: 10)
                                         Text(th.name(engine.language))
                                             .font(.system(size: 12.5, weight: active ? .semibold : .regular))
-                                            .foregroundColor(.white)
+                                            .foregroundColor(VergePalette.textPrimary)
                                     }
-                                    .frame(maxWidth: .infinity, minHeight: 40)
+                                    .frame(maxWidth: .infinity, minHeight: 38)
                                     .background(
                                         RoundedRectangle(cornerRadius: 10)
-                                            .fill(active ? th.accentDark.opacity(0.42) : Color.white.opacity(0.06))
+                                            .fill(active ? th.accentDark.opacity(0.32) : VergePalette.controlFill)
                                             .overlay(
                                                 RoundedRectangle(cornerRadius: 10)
-                                                    .strokeBorder(active ? th.accentLight.opacity(0.70) : Color.clear, lineWidth: 1.2)
+                                                    .strokeBorder(active ? th.accentLight.opacity(0.60) : Color.clear, lineWidth: 1)
                                             )
                                     )
                                 }
@@ -2260,8 +2464,8 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text(l.accessKeyLabel)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.60))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(VergePalette.textSecondary)
                             Spacer()
                             Text(l.keyActive)
                                 .font(.system(size: 11.5, weight: .semibold))
@@ -2270,17 +2474,19 @@ struct ContentView: View {
 
                         HStack(spacing: 8) {
                             Text(keyRevealed && !engine.activeKey.isEmpty ? engine.activeKey : "VRG-••••-••••-••••")
-                                .font(.system(size: 13.5, weight: .medium, design: .monospaced))
-                                .foregroundColor(.white.opacity(0.90))
+                                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                .foregroundColor(VergePalette.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                             Spacer()
                             Button {
                                 withAnimation(.easeOut(duration: 0.14)) { keyRevealed.toggle() }
                             } label: {
                                 Image(systemName: keyRevealed ? "eye.slash" : "eye")
                                     .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundColor(.white.opacity(0.62))
+                                    .foregroundColor(VergePalette.textSecondary)
                                     .frame(width: 28, height: 28)
-                                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.07)))
+                                    .background(RoundedRectangle(cornerRadius: 8).fill(VergePalette.controlFill))
                             }
                             .buttonStyle(TactileScaleStyle())
                             .accessibilityLabel(keyRevealed ? "Hide key" : "Show key")
@@ -2298,7 +2504,7 @@ struct ContentView: View {
                                 ZStack {
                                     Image(systemName: "doc.on.doc")
                                         .font(.system(size: 12, weight: .medium))
-                                        .foregroundColor(.white.opacity(0.72))
+                                        .foregroundColor(VergePalette.textSecondary)
                                         .scaleEffect(keyCopied ? 0.25 : 1.0)
                                         .opacity(keyCopied ? 0.0 : 1.0)
                                         .blur(radius: keyCopied ? 4 : 0)
@@ -2310,7 +2516,7 @@ struct ContentView: View {
                                         .blur(radius: keyCopied ? 0 : 4)
                                 }
                                 .frame(width: 28, height: 28)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.07)))
+                                .background(RoundedRectangle(cornerRadius: 8).fill(VergePalette.controlFill))
                             }
                             .buttonStyle(TactileScaleStyle())
                             .accessibilityLabel(l.copyKeyHint)
@@ -2320,10 +2526,14 @@ struct ContentView: View {
                             engine.resetKey()
                         } label: {
                             Text(l.changeKeyBtn)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(.white)
-                                .frame(maxWidth: .infinity, minHeight: 38)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.10)))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(VergePalette.textPrimary)
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .fill(VergePalette.controlHover)
+                                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(VergePalette.hairline, lineWidth: 1))
+                                )
                         }
                         .buttonStyle(TactileScaleStyle())
                     }
@@ -2332,15 +2542,14 @@ struct ContentView: View {
 
                     VStack(alignment: .leading, spacing: 10) {
                         Text(l.shortcutsLabel)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.60))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(VergePalette.textSecondary)
 
-                        HStack(spacing: 12) {
+                        LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 10) {
                             shortcutHint(keys: "⌘K", label: engine.language == .ru ? "Подключить" : "Connect")
-                            Spacer()
-                            shortcutHint(keys: "⌘1-5", label: engine.language == .ru ? "Вкладки" : "Tabs")
-                            Spacer()
-                            shortcutHint(keys: "⌘Q", label: engine.language == .ru ? "Выход" : "Quit")
+                            shortcutHint(keys: "⌘1-5", label: engine.language == .ru ? "Вкладки" : "Switch tabs")
+                            shortcutHint(keys: "⌘R", label: engine.language == .ru ? "Обновить пинг" : "Refresh ping")
+                            shortcutHint(keys: "⌘Q", label: engine.language == .ru ? "Выход" : "Quit Verge")
                         }
                     }
                     .padding(16)
@@ -2350,7 +2559,7 @@ struct ContentView: View {
                         Spacer()
                         Text("Verge 1.4 · Kestrel v6")
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundColor(.white.opacity(0.32))
+                            .foregroundColor(VergePalette.textMuted)
                     }
                     .padding(.top, 2)
                 }
@@ -2364,54 +2573,54 @@ struct ContentView: View {
     private func shortcutHint(keys: String, label: String) -> some View {
         HStack(spacing: 6) {
             Text(keys)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundColor(.white.opacity(0.86))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3.5)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundColor(VergePalette.textPrimary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.white.opacity(0.08))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+                        .fill(VergePalette.controlHover)
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(VergePalette.hairlineStrong, lineWidth: 0.8))
                 )
             Text(label)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundColor(.white.opacity(0.55))
+                .foregroundColor(VergePalette.textSecondary)
+                .lineLimit(1)
         }
     }
 
     private var languageTogglePill: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(AppLanguage.allCases) { lang in
                 Button {
                     withAnimation(.easeOut(duration: 0.14)) { engine.language = lang }
                 } label: {
                     Text(lang.rawValue)
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(engine.language == lang ? .black : .white.opacity(0.65))
+                        .foregroundColor(engine.language == lang ? Color(red: 0.06, green: 0.07, blue: 0.08) : VergePalette.textSecondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(engine.language == lang ? Color.white : Color.clear))
+                        .background(Capsule().fill(engine.language == lang ? Color.white.opacity(0.95) : Color.clear))
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(3)
-        .background(Capsule().fill(Color.white.opacity(0.08)))
+        .background(
+            Capsule()
+                .fill(VergePalette.controlFill)
+                .overlay(Capsule().strokeBorder(VergePalette.hairline, lineWidth: 1))
+        )
     }
 
     private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 22)
-            .fill(Color(red: 0.058, green: 0.078, blue: 0.068).opacity(0.88))
+        RoundedRectangle(cornerRadius: 18)
+            .fill(VergePalette.surface.opacity(0.90))
             .overlay(
-                RoundedRectangle(cornerRadius: 22)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.14), Color.white.opacity(0.04)],
-                            startPoint: .top, endPoint: .bottom
-                        ),
-                        lineWidth: 1
-                    )
+                RoundedRectangle(cornerRadius: 18)
+                    .strokeBorder(VergePalette.hairline, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.26), radius: 12, y: 6)
     }
 }

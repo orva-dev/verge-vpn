@@ -12,20 +12,25 @@ private let UTUN_OPT_IFNAME_VAL: Int32 = 2
 @objc(PacketTunnelProvider)
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let logger = Logger(subsystem: "io.verge.kestrel.packet-tunnel", category: "Tunnel")
-    private let monitorQueue = DispatchQueue(label: "io.verge.kestrel.path-monitor", qos: .utility)
+    /// Single serial queue guarding all tunnel state, path transitions, IPC mutations, and watchdog ticks
+    private let stateQueue = DispatchQueue(label: "io.verge.kestrel.tunnel-state", qos: .utility)
 
     private var pathMonitor: NWPathMonitor?
+    private var watchdogTimer: DispatchSourceTimer?
     private var hevThread: Thread?
     private let hevExitSemaphore = DispatchSemaphore(value: 0)
     private var hevRunning = false
 
     private var currentBindInterface: String = ""
+    private var currentLocalIPv4: String = ""
     private var connectedSinceEpoch: Double = 0
     private var activeConfig: VergeTunnelConfig?
     private var networkMode: String = "auto"
-    private var mobileWhitelistSni: String = "max.ru"
+    private var mobileWhitelistSni: String = ""
     private var detectedNetwork: String = "wifi"
     private var currentMobileBypassActive: Bool = false
+    private var lastPathSatisfied: Bool = true
+    private var emptyPoolTicks: Int = 0
 
     // Optional fallback bridge when utun fd cannot be extracted directly
     private var bridgeStopFlag = false
@@ -44,98 +49,111 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        self.activeConfig = cfg
-        self.networkMode = cfg.networkMode
-        self.mobileWhitelistSni = cfg.mobileWhitelistSni
-
-        // 1. Detect physical NIC (en0 / pdp_ip0) BEFORE starting Kestrel so Smart RU DIRECT never loops
-        let initialIface = Self.detectPhysicalInterfaceViaGetIfAddrs()
-        self.currentBindInterface = initialIface
-        self.detectedNetwork = Self.classifyInterface(initialIface)
-        if !initialIface.isEmpty {
-            kestrel_ios_set_bind_if(initialIface)
-            logger.notice("Bound initial physical interface: \(initialIface, privacy: .public) (\(self.detectedNetwork, privacy: .public))")
-        }
-
-        // 2. Start embedded Kestrel v6 C99 engine in-process (zero fork/exec)
-        let adblockPath = Bundle.main.url(forResource: "adblock", withExtension: "list")?.path
-        let rc = kestrel_ios_start(
-            cfg.serverHost,
-            UInt16(clamping: cfg.serverPort),
-            cfg.sni,
-            cfg.psk,
-            cfg.srvPub,
-            cfg.cliPriv,
-            UInt16(clamping: cfg.socksPort),
-            UInt16(clamping: cfg.httpPort),
-            cfg.splitRu ? 1 : 0,
-            cfg.adBlock ? 1 : 0,
-            adblockPath,
-            nil
-        )
-        guard rc == 0 else {
-            let err = NSError(domain: "io.verge.kestrel", code: Int(rc),
-                              userInfo: [NSLocalizedDescriptionKey: "Failed to start Kestrel core (\(rc))"])
-            completionHandler(err)
-            return
-        }
-
-        // Apply custom residential SOCKS5 chain + initial Mobile Whitelist Bypass state
-        applyCustomProxyRuntime(cfg: cfg)
-        let initialBypass = computeEffectiveMobileBypass()
-        self.currentMobileBypassActive = initialBypass
-        kestrel_ios_set_mobile_bypass(initialBypass ? 1 : 0, self.mobileWhitelistSni)
-
-        // 3. Configure iOS utun network settings (direct clean DNS on Wi-Fi; in-tunnel mapdns on Mobile Whitelist Bypass)
-        let settings = buildNetworkSettings(cfg: cfg, mobileBypass: initialBypass)
-        setTunnelNetworkSettings(settings) { [weak self] error in
+        stateQueue.async { [weak self] in
             guard let self else { return }
-            if let error {
-                self.logger.error("setTunnelNetworkSettings failed: \(error.localizedDescription, privacy: .public)")
-                kestrel_ios_stop()
-                completionHandler(error)
-                return
+            self.activeConfig = cfg
+            self.networkMode = cfg.networkMode
+            self.mobileWhitelistSni = cfg.mobileWhitelistSni
+            self.emptyPoolTicks = 0
+            self.lastPathSatisfied = true
+
+            // 1. Detect physical NIC (en0 / pdp_ip0) + local IPv4 BEFORE starting Kestrel so Smart RU DIRECT never loops
+            let nic = Self.detectPhysicalInterfaceAndIPv4()
+            self.currentBindInterface = nic.iface
+            self.currentLocalIPv4 = nic.ipv4
+            self.detectedNetwork = Self.classifyInterface(nic.iface)
+            if !nic.iface.isEmpty {
+                kestrel_ios_set_bind_if(nic.iface)
+                self.logger.notice("Bound initial physical interface: \(nic.iface, privacy: .public) (\(self.detectedNetwork, privacy: .public))")
             }
 
-            // 4. Obtain utun file descriptor (KVC -> UTUN control socket scan -> socketpair fallback)
-            let tunFd = self.resolveTunnelFD()
-            guard tunFd >= 0 else {
-                kestrel_ios_stop()
-                let err = NSError(domain: "io.verge.kestrel", code: 1002,
-                                  userInfo: [NSLocalizedDescriptionKey: "Unable to acquire utun file descriptor"])
+            // 2. Start embedded Kestrel v6 C99 engine in-process (SOCKS5-only -> http_port=0 saves 1 thread + 96KB stack + idle wakeups)
+            let adblockPath = Bundle.main.url(forResource: "adblock", withExtension: "list")?.path
+            let rc = kestrel_ios_start(
+                cfg.serverHost,
+                UInt16(clamping: cfg.serverPort),
+                cfg.sni,
+                cfg.psk,
+                cfg.srvPub,
+                cfg.cliPriv,
+                UInt16(clamping: cfg.socksPort),
+                0,
+                cfg.splitRu ? 1 : 0,
+                cfg.adBlock ? 1 : 0,
+                adblockPath,
+                nil
+            )
+            guard rc == 0 else {
+                let err = NSError(domain: "io.verge.kestrel", code: Int(rc),
+                                  userInfo: [NSLocalizedDescriptionKey: "Failed to start Kestrel core (\(rc))"])
                 completionHandler(err)
                 return
             }
 
-            // 5. Launch libhev-socks5-tunnel in-process on dedicated thread (Jetsam-safe <= 18 MB config)
-            self.startHevTunnel(tunFd: tunFd, socksPort: cfg.socksPort, mtu: cfg.mtu)
-            self.connectedSinceEpoch = Date().timeIntervalSince1970
+            // Apply custom residential SOCKS5 chain + Unified Kestrel v6 Transport (always ON across 5G/LTE & Wi-Fi)
+            self.applyCustomProxyRuntime(cfg: cfg)
+            self.currentMobileBypassActive = true
+            kestrel_ios_set_mobile_bypass(1, self.mobileWhitelistSni)
 
-            // 6. Monitor Wi-Fi <-> 5G/LTE transitions to flush pooled tunnels & update IP_BOUND_IF
-            self.startPathMonitor()
+            // 3. Configure unified iOS utun network settings (in-tunnel mapdns + IPv6 leak protection on ALL networks)
+            let settings = self.buildNetworkSettings(cfg: cfg)
+            self.setTunnelNetworkSettings(settings) { [weak self] error in
+                guard let self else { return }
+                self.stateQueue.async {
+                    if let error {
+                        self.logger.error("setTunnelNetworkSettings failed: \(error.localizedDescription, privacy: .public)")
+                        kestrel_ios_stop()
+                        completionHandler(error)
+                        return
+                    }
 
-            self.logger.notice("VergePacketTunnel active (tunFd=\(tunFd), iface=\(self.currentBindInterface, privacy: .public))")
-            completionHandler(nil)
+                    // 4. Obtain utun file descriptor (KVC -> UTUN control socket scan -> socketpair fallback)
+                    let tunFd = self.resolveTunnelFD()
+                    guard tunFd >= 0 else {
+                        kestrel_ios_stop()
+                        let err = NSError(domain: "io.verge.kestrel", code: 1002,
+                                          userInfo: [NSLocalizedDescriptionKey: "Unable to acquire utun file descriptor"])
+                        completionHandler(err)
+                        return
+                    }
+
+                    // 5. Launch libhev-socks5-tunnel in-process on dedicated thread (Jetsam-safe <= 18 MB config)
+                    self.startHevTunnel(tunFd: tunFd, socksPort: cfg.socksPort, mtu: cfg.mtu)
+                    self.connectedSinceEpoch = Date().timeIntervalSince1970
+
+                    // 6. Monitor Wi-Fi <-> 5G/LTE transitions + lightweight watchdog for cell handoff / sleep recovery
+                    self.startPathMonitorLocked()
+                    self.startWatchdogLocked()
+
+                    self.logger.notice("VergePacketTunnel active (tunFd=\(tunFd), iface=\(self.currentBindInterface, privacy: .public), bypass=\(self.currentMobileBypassActive))")
+                    completionHandler(nil)
+                }
+            }
         }
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         logger.notice("VergePacketTunnel stopping (reason=\(reason.rawValue))")
 
-        pathMonitor?.cancel()
-        pathMonitor = nil
+        stateQueue.async { [weak self] in
+            guard let self else { completionHandler(); return }
+            self.stopWatchdogLocked()
+            self.pathMonitor?.cancel()
+            self.pathMonitor = nil
 
-        stopBridgeIfNeeded()
+            self.stopBridgeIfNeeded()
 
-        if hevRunning {
-            hev_socks5_tunnel_quit()
-            _ = hevExitSemaphore.wait(timeout: .now() + .seconds(2))
-            hevRunning = false
+            if self.hevRunning {
+                hev_socks5_tunnel_quit()
+                _ = self.hevExitSemaphore.wait(timeout: .now() + .seconds(2))
+                self.hevRunning = false
+            }
+
+            kestrel_ios_stop()
+            self.connectedSinceEpoch = 0
+            self.activeConfig = nil
+            completionHandler()
         }
-
-        kestrel_ios_stop()
-        connectedSinceEpoch = 0
-        completionHandler()
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
@@ -144,80 +162,172 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        switch req.action {
-        case .getStats:
-            var st = kestrel_ios_stats_t()
-            kestrel_ios_get_stats(&st)
-            let sniStr: String = withUnsafePointer(to: st.active_sni) { ptr in
-                ptr.withMemoryRebound(to: CChar.self, capacity: 64) { cstr in
-                    String(cString: cstr)
+        stateQueue.async { [weak self] in
+            guard let self else { completionHandler?(nil); return }
+            switch req.action {
+            case .getStats:
+                var st = kestrel_ios_stats_t()
+                kestrel_ios_get_stats(&st)
+                let sniStr: String = withUnsafePointer(to: st.active_sni) { ptr in
+                    ptr.withMemoryRebound(to: CChar.self, capacity: 64) { cstr in
+                        String(cString: cstr)
+                    }
                 }
-            }
-            let resp = TunnelIPCStatsResponse(
-                txBytes: st.tx_bytes,
-                rxBytes: st.rx_bytes,
-                vpnConns: st.vpn_conns,
-                directConns: st.direct_conns,
-                blockedAds: st.blocked_ads,
-                activeConns: st.active_conns,
-                connectedSince: connectedSinceEpoch,
-                bindInterface: currentBindInterface,
-                memoryFootprintBytes: Self.currentMemoryFootprintBytes(),
-                mobileBypassActive: st.mobile_bypass_active != 0,
-                activeSni: sniStr,
-                detectedNetwork: detectedNetwork
-            )
-            completionHandler?(try? JSONEncoder().encode(resp))
+                let bypassOn = st.mobile_bypass_active != 0
+                let resp = TunnelIPCStatsResponse(
+                    txBytes: st.tx_bytes,
+                    rxBytes: st.rx_bytes,
+                    vpnConns: st.vpn_conns,
+                    directConns: st.direct_conns,
+                    blockedAds: st.blocked_ads,
+                    activeConns: st.active_conns,
+                    connectedSince: self.connectedSinceEpoch,
+                    bindInterface: self.currentBindInterface,
+                    memoryFootprintBytes: Self.currentMemoryFootprintBytes(),
+                    mobileBypassActive: bypassOn,
+                    activeSni: sniStr,
+                    detectedNetwork: self.detectedNetwork,
+                    poolReady: st.pool_ready,
+                    dnsMode: "mapdns",
+                    customProxyFail: st.custom_proxy_fail
+                )
+                completionHandler?(try? JSONEncoder().encode(resp))
 
-        case .updateRuntime:
-            let splitRu = (req.splitRu ?? true) ? Int32(1) : Int32(0)
-            let adBlock = (req.adBlock ?? true) ? Int32(1) : Int32(0)
-            let enabled = req.customProxyEnabled ?? false
-            let modeInt: Int32 = {
-                guard enabled else { return 0 }
-                switch req.customProxyMode {
-                case "all": return 1
-                case "ai":  return 2
-                default:    return 0
+            case .updateRuntime:
+                let splitRu = (req.splitRu ?? true) ? Int32(1) : Int32(0)
+                let adBlock = (req.adBlock ?? true) ? Int32(1) : Int32(0)
+                let enabled = req.customProxyEnabled ?? false
+                let modeInt: Int32 = {
+                    guard enabled else { return 0 }
+                    switch req.customProxyMode {
+                    case "all": return 1
+                    case "ai":  return 2
+                    default:    return 0
+                    }
+                }()
+                kestrel_ios_update_runtime(
+                    splitRu,
+                    adBlock,
+                    modeInt,
+                    req.customProxyHost ?? "",
+                    UInt16(clamping: req.customProxyPort ?? 0),
+                    req.customProxyUser ?? "",
+                    req.customProxyPass ?? ""
+                )
+                var bypassNeedsReconcile = false
+                if let nm = req.networkMode, nm != self.networkMode {
+                    self.networkMode = nm
+                    bypassNeedsReconcile = true
                 }
-            }()
-            kestrel_ios_update_runtime(
-                splitRu,
-                adBlock,
-                modeInt,
-                req.customProxyHost ?? "",
-                UInt16(clamping: req.customProxyPort ?? 0),
-                req.customProxyUser ?? "",
-                req.customProxyPass ?? ""
-            )
-            if let nm = req.networkMode {
-                self.networkMode = nm
-            }
-            if let msni = req.mobileWhitelistSni, !msni.isEmpty {
-                self.mobileWhitelistSni = msni
-            }
-            self.reconcileMobileBypassState(forceFlush: req.networkMode != nil)
-            completionHandler?(Data("{\"ok\":true}".utf8))
+                if let msni = req.mobileWhitelistSni, msni != self.mobileWhitelistSni {
+                    // Empty string "" is valid and means Auto SNI cascade!
+                    self.mobileWhitelistSni = msni
+                    bypassNeedsReconcile = true
+                }
+                if bypassNeedsReconcile {
+                    self.reconcileMobileBypassStateLocked(forceFlush: true)
+                }
+                completionHandler?(Data("{\"ok\":true}".utf8))
 
-        case .resetPool:
-            kestrel_ios_reset_pool()
-            completionHandler?(Data("{\"ok\":true}".utf8))
+            case .resetPool:
+                let nic = Self.detectPhysicalInterfaceAndIPv4()
+                if !nic.iface.isEmpty {
+                    self.currentBindInterface = nic.iface
+                    self.currentLocalIPv4 = nic.ipv4
+                    self.detectedNetwork = Self.classifyInterface(nic.iface)
+                    kestrel_ios_set_bind_if(nic.iface)
+                }
+                self.emptyPoolTicks = 0
+                kestrel_ios_reset_pool()
+                self.reconcileMobileBypassStateLocked(forceFlush: true)
+                completionHandler?(Data("{\"ok\":true}".utf8))
+            }
         }
     }
 
     override func sleep(completionHandler: @escaping () -> Void) {
-        // Flush idle pre-warmed sockets before iOS suspends the radio
-        kestrel_ios_reset_pool()
-        completionHandler()
+        stateQueue.async { [weak self] in
+            self?.stopWatchdogLocked()
+            kestrel_ios_reset_pool()
+            completionHandler()
+        }
     }
 
     override func wake() {
-        let iface = Self.detectPhysicalInterfaceViaGetIfAddrs()
-        if !iface.isEmpty && iface != currentBindInterface {
-            currentBindInterface = iface
-            kestrel_ios_set_bind_if(iface)
+        stateQueue.async { [weak self] in
+            guard let self else { return }
+            let nic = Self.detectPhysicalInterfaceAndIPv4()
+            if !nic.iface.isEmpty {
+                self.currentBindInterface = nic.iface
+                self.currentLocalIPv4 = nic.ipv4
+                self.detectedNetwork = Self.classifyInterface(nic.iface)
+                kestrel_ios_set_bind_if(nic.iface)
+            }
+            self.emptyPoolTicks = 0
+            self.reconcileMobileBypassStateLocked(forceFlush: true)
+            self.startWatchdogLocked()
         }
-        kestrel_ios_reset_pool()
+    }
+
+    // MARK: - Watchdog (recovers cell handoff / elevator / 8h sleep stalls with <0.05% idle CPU)
+
+    private func startWatchdogLocked() {
+        stopWatchdogLocked()
+        let timer = DispatchSource.makeTimerSource(queue: stateQueue)
+        timer.schedule(deadline: .now() + .seconds(10), repeating: .seconds(10), leeway: .seconds(3))
+        timer.setEventHandler { [weak self] in
+            self?.runWatchdogTickLocked()
+        }
+        timer.resume()
+        self.watchdogTimer = timer
+    }
+
+    private func stopWatchdogLocked() {
+        watchdogTimer?.cancel()
+        watchdogTimer = nil
+    }
+
+    private func runWatchdogTickLocked() {
+        guard activeConfig != nil, lastPathSatisfied else { return }
+
+        let nic = Self.detectPhysicalInterfaceAndIPv4()
+        let ifaceChanged = !nic.iface.isEmpty && nic.iface != currentBindInterface
+        let ipChanged = !nic.ipv4.isEmpty && !currentLocalIPv4.isEmpty && nic.ipv4 != currentLocalIPv4
+        let newNet = nic.iface.isEmpty ? detectedNetwork : Self.classifyInterface(nic.iface)
+        let netChanged = (newNet != detectedNetwork)
+
+        if ifaceChanged || ipChanged || netChanged {
+            if !nic.iface.isEmpty {
+                currentBindInterface = nic.iface
+                kestrel_ios_set_bind_if(nic.iface)
+            }
+            if !nic.ipv4.isEmpty {
+                currentLocalIPv4 = nic.ipv4
+            }
+            detectedNetwork = newNet
+            emptyPoolTicks = 0
+            logger.notice("Watchdog detected link/IP change (iface=\(self.currentBindInterface, privacy: .public), net=\(newNet, privacy: .public)) -> flushing pool")
+            kestrel_ios_reset_pool()
+            return
+        }
+
+        // Check pre-warmed pool liveness: if network is satisfied yet pool is empty,
+        // reset DNS cache, unpin SNI, and rebind physical interface for rapid recovery.
+        var st = kestrel_ios_stats_t()
+        kestrel_ios_get_stats(&st)
+        if st.pool_ready == 0 {
+            emptyPoolTicks += 1
+            if emptyPoolTicks >= 1 {
+                emptyPoolTicks = 0
+                if !currentBindInterface.isEmpty {
+                    kestrel_ios_set_bind_if(currentBindInterface)
+                }
+                logger.notice("Watchdog recovered stalled pool (iface=\(self.currentBindInterface, privacy: .public))")
+                kestrel_ios_reset_pool()
+            }
+        } else {
+            emptyPoolTicks = 0
+        }
     }
 
     // MARK: - Helpers
@@ -248,66 +358,65 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return "other"
     }
 
-    private func computeEffectiveMobileBypass() -> Bool {
-        switch networkMode {
-        case "mobile": return true
-        case "wifi":   return false
-        default:       return detectedNetwork == "cellular"
-        }
+    private func computeEffectiveMobileBypassLocked() -> Bool {
+        // Unified Kestrel v6 Transport: identical proven 3-segment SNI fragmentation + whitelist cascade
+        // + in-tunnel mapdns runs across BOTH cellular (5G/LTE) and Wi-Fi networks!
+        return true
     }
 
-    private func reconcileMobileBypassState(forceFlush: Bool = false) {
-        let shouldBypass = computeEffectiveMobileBypass()
+    private func reconcileMobileBypassStateLocked(forceFlush: Bool = false) {
+        let shouldBypass = computeEffectiveMobileBypassLocked()
         let changed = (shouldBypass != currentMobileBypassActive)
         if changed || forceFlush {
             currentMobileBypassActive = shouldBypass
             kestrel_ios_set_mobile_bypass(shouldBypass ? 1 : 0, mobileWhitelistSni)
-            if changed, let cfg = activeConfig {
-                let newSettings = buildNetworkSettings(cfg: cfg, mobileBypass: shouldBypass)
-                setTunnelNetworkSettings(newSettings) { _ in }
-            }
-            logger.notice("Mobile Whitelist Bypass -> \(shouldBypass ? "ON" : "OFF", privacy: .public) (mode=\(self.networkMode, privacy: .public), net=\(self.detectedNetwork, privacy: .public))")
+            logger.notice("Unified Kestrel v6 Transport refreshed (net=\(self.detectedNetwork, privacy: .public), prefSni=\(self.mobileWhitelistSni, privacy: .public))")
         }
     }
 
-    private func buildNetworkSettings(cfg: VergeTunnelConfig, mobileBypass: Bool) -> NEPacketTunnelNetworkSettings {
+    private func buildNetworkSettings(cfg: VergeTunnelConfig) -> NEPacketTunnelNetworkSettings {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: cfg.serverHost)
         settings.mtu = NSNumber(value: max(1280, min(1500, cfg.mtu)))
 
+        // 1. IPv4 full tunnel with local LAN & VPN server exclusions
         let ipv4 = NEIPv4Settings(addresses: ["198.18.0.1"], subnetMasks: ["255.254.0.0"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
 
-        var excluded: [NEIPv4Route] = [
-            NEIPv4Route(destinationAddress: cfg.serverHost, subnetMask: "255.255.255.255"),
+        var excludedV4: [NEIPv4Route] = [
             NEIPv4Route(destinationAddress: "127.0.0.0", subnetMask: "255.0.0.0"),
             NEIPv4Route(destinationAddress: "10.0.0.0", subnetMask: "255.0.0.0"),
             NEIPv4Route(destinationAddress: "172.16.0.0", subnetMask: "255.240.0.0"),
             NEIPv4Route(destinationAddress: "192.168.0.0", subnetMask: "255.255.0.0"),
             NEIPv4Route(destinationAddress: "169.254.0.0", subnetMask: "255.255.0.0")
         ]
-
-        if mobileBypass {
-            // Mobile Whitelist Bypass: keep ALL DNS inside utun via hev-socks5-tunnel mapdns (198.18.0.2)
-            // so carrier UDP/53 blocks (Miranda / RF TSPU) can never break domain resolution!
-            let dns = NEDNSSettings(servers: ["198.18.0.2"])
-            dns.matchDomains = [""]
-            settings.dnsSettings = dns
-        } else {
-            if cfg.cleanDns {
-                excluded.append(NEIPv4Route(destinationAddress: "1.1.1.1", subnetMask: "255.255.255.255"))
-                excluded.append(NEIPv4Route(destinationAddress: "1.0.0.1", subnetMask: "255.255.255.255"))
-                excluded.append(NEIPv4Route(destinationAddress: "8.8.8.8", subnetMask: "255.255.255.255"))
-                excluded.append(NEIPv4Route(destinationAddress: "8.8.4.4", subnetMask: "255.255.255.255"))
-            }
-            let dns = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8"])
-            if cfg.cleanDns {
-                dns.matchDomains = [""]
-            }
-            settings.dnsSettings = dns
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, cfg.serverHost, &addr4) == 1 {
+            excludedV4.insert(NEIPv4Route(destinationAddress: cfg.serverHost, subnetMask: "255.255.255.255"), at: 0)
         }
-
-        ipv4.excludedRoutes = excluded
+        ipv4.excludedRoutes = excludedV4
         settings.ipv4Settings = ipv4
+
+        // 2. IPv6 tunnel capture (closes home Wi-Fi IPv6 leaks that hang YouTube/Google/Discord/AI)
+        let ipv6 = NEIPv6Settings(addresses: ["fc00::1"], networkPrefixLengths: [120])
+        ipv6.includedRoutes = [NEIPv6Route.default()]
+        var excludedV6: [NEIPv6Route] = [
+            NEIPv6Route(destinationAddress: "::1", networkPrefixLength: 128),
+            NEIPv6Route(destinationAddress: "fe80::", networkPrefixLength: 10)
+        ]
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, cfg.serverHost, &addr6) == 1 {
+            excludedV6.insert(NEIPv6Route(destinationAddress: cfg.serverHost, networkPrefixLength: 128), at: 0)
+        }
+        ipv6.excludedRoutes = excludedV6
+        settings.ipv6Settings = ipv6
+
+        // 3. Unified in-tunnel mapdns (198.18.0.2 -> 100.64.0.0/10) across BOTH Wi-Fi & 5G/LTE:
+        //    Blocks ISP UDP/53 poisoning/throttling and supplies exact domain names to kestrel-proxy!
+        let dns = NEDNSSettings(servers: ["198.18.0.2"])
+        dns.matchDomains = [""]
+        dns.matchDomainsNoSearch = true
+        settings.dnsSettings = dns
+
         return settings
     }
 
@@ -316,6 +425,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         tunnel:
           mtu: \(mtu)
           ipv4: 198.18.0.1
+          ipv6: 'fc00::1'
           icmp: 'off'
         socks5:
           port: \(socksPort)
@@ -358,14 +468,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         thread.start()
     }
 
-    private func startPathMonitor() {
+    private func startPathMonitorLocked() {
+        pathMonitor?.cancel()
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
+            let satisfied = (path.status == .satisfied)
+            let recoveredFromDrop = (!self.lastPathSatisfied && satisfied)
+            self.lastPathSatisfied = satisfied
+
+            guard satisfied else {
+                kestrel_ios_reset_pool()
+                return
+            }
+
             let primaryIface = path.availableInterfaces.first { iface in
                 iface.type == .wifi || iface.type == .cellular || iface.type == .wiredEthernet
             }
-            let preferred = primaryIface?.name ?? Self.detectPhysicalInterfaceViaGetIfAddrs()
+            let nic = Self.detectPhysicalInterfaceAndIPv4()
+            let preferred = primaryIface?.name ?? nic.iface
             let newNet: String = {
                 if let t = primaryIface?.type {
                     if t == .cellular { return "cellular" }
@@ -375,22 +496,29 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }()
 
             let ifaceChanged = (!preferred.isEmpty && preferred != self.currentBindInterface)
+            let ipChanged = (!nic.ipv4.isEmpty && !self.currentLocalIPv4.isEmpty && nic.ipv4 != self.currentLocalIPv4)
             let netChanged = (newNet != self.detectedNetwork)
+
             if !preferred.isEmpty {
                 self.currentBindInterface = preferred
             }
+            if !nic.ipv4.isEmpty {
+                self.currentLocalIPv4 = nic.ipv4
+            }
             self.detectedNetwork = newNet
 
-            if ifaceChanged {
-                kestrel_ios_set_bind_if(preferred)
+            if ifaceChanged || recoveredFromDrop {
+                if !preferred.isEmpty { kestrel_ios_set_bind_if(preferred) }
             }
-            if netChanged {
-                self.reconcileMobileBypassState(forceFlush: true)
-            } else if ifaceChanged || path.status == .satisfied {
+            if netChanged || ipChanged || recoveredFromDrop {
+                self.emptyPoolTicks = 0
+                self.reconcileMobileBypassStateLocked(forceFlush: true)
+            } else if ifaceChanged {
+                self.emptyPoolTicks = 0
                 kestrel_ios_reset_pool()
             }
         }
-        monitor.start(queue: monitorQueue)
+        monitor.start(queue: stateQueue)
         self.pathMonitor = monitor
     }
 
@@ -435,10 +563,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         bridgeTunFd = fds[1]
         bridgeStopFlag = false
 
-        // Pump packetFlow -> fds[0] (hev reads from fds[1])
         pumpFromPacketFlow()
 
-        // Pump fds[0] -> packetFlow (hev writes to fds[1])
         let appFd = fds[0]
         let rThread = Thread { [weak self] in
             var buf = [UInt8](repeating: 0, count: 4096)
@@ -494,16 +620,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         bridgeReadThread = nil
     }
 
-    // MARK: - Physical NIC & Memory Telemetry
+    // MARK: - Physical NIC, Local IPv4 & Memory Telemetry
 
-    private static func detectPhysicalInterfaceViaGetIfAddrs() -> String {
+    private static func detectPhysicalInterfaceAndIPv4() -> (iface: String, ipv4: String) {
         var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return "" }
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return ("", "") }
         defer { freeifaddrs(ifaddrPtr) }
 
-        var wifiCandidate = ""
-        var cellCandidate = ""
-        var otherCandidate = ""
+        var wifiIface = "", wifiIP = ""
+        var cellIface = "", cellIP = ""
+        var otherIface = "", otherIP = ""
 
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
         while let ifa = cursor?.pointee {
@@ -520,6 +646,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             if name.hasPrefix("utun") || name.hasPrefix("awdl") || name.hasPrefix("llw") || name.hasPrefix("ipsec") || name.hasPrefix("anpi") {
                 continue
             }
+
+            var ipStr = ""
             if family == UInt8(AF_INET) {
                 var sin = sockaddr_in()
                 memcpy(&sin, addr, MemoryLayout<sockaddr_in>.size)
@@ -528,20 +656,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 let a = (ip >> 24) & 0xFF
                 let b = (ip >> 16) & 0xFF
                 if (a == 169 && b == 254) || (a == 198 && (b == 18 || b == 19)) { continue }
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                var addrCopy = sin.sin_addr
+                if inet_ntop(AF_INET, &addrCopy, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                    ipStr = String(cString: buf)
+                }
             }
 
             if name == "en0" {
-                wifiCandidate = name
-            } else if name.hasPrefix("pdp_ip") && cellCandidate.isEmpty {
-                cellCandidate = name
-            } else if name.hasPrefix("en") && otherCandidate.isEmpty {
-                otherCandidate = name
+                wifiIface = name
+                if !ipStr.isEmpty { wifiIP = ipStr }
+            } else if name.hasPrefix("pdp_ip") && (cellIface.isEmpty || (cellIP.isEmpty && !ipStr.isEmpty)) {
+                cellIface = name
+                if !ipStr.isEmpty { cellIP = ipStr }
+            } else if name.hasPrefix("en") && (otherIface.isEmpty || (otherIP.isEmpty && !ipStr.isEmpty)) {
+                otherIface = name
+                if !ipStr.isEmpty { otherIP = ipStr }
             }
         }
 
-        if !wifiCandidate.isEmpty { return wifiCandidate }
-        if !cellCandidate.isEmpty { return cellCandidate }
-        return otherCandidate
+        if !wifiIface.isEmpty { return (wifiIface, wifiIP) }
+        if !cellIface.isEmpty { return (cellIface, cellIP) }
+        return (otherIface, otherIP)
     }
 
     private static func currentMemoryFootprintBytes() -> UInt64 {

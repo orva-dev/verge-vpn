@@ -44,6 +44,15 @@ struct StatusToast: Equatable, Identifiable {
     let id = UUID()
     let message: String
     let kind: ToastKind
+    let actionTitle: String?
+    let actionId: String?
+
+    init(message: String, kind: ToastKind, actionTitle: String? = nil, actionId: String? = nil) {
+        self.message = message
+        self.kind = kind
+        self.actionTitle = actionTitle
+        self.actionId = actionId
+    }
 }
 
 enum OriginRegion: String, CaseIterable, Identifiable {
@@ -177,8 +186,10 @@ private struct LiveStatsPayload: Codable {
     let direct: UInt64
     let ads: UInt64
     let active: Int?
+    let pool_ready: Int?
     let mobile_bypass: Int?
     let active_sni: String?
+    let custom_proxy_fail: UInt64?
 }
 
 /// Captures exact 1-RTT HTTP response latency (responseStart - requestStart) excluding cold TCP/TLS setup
@@ -253,15 +264,18 @@ final class KestrelEngine: ObservableObject {
     @Published var state: TunnelState = .disconnected
     @Published var elapsedSeconds: Int = 0
     @Published var uploadVal: Int = 0
-    @Published var uploadUnit: String = "KB/S"
+    @Published var uploadIsMB: Bool = false
     @Published var downloadVal: Int = 0
-    @Published var downloadUnit: String = "KB/S"
+    @Published var downloadIsMB: Bool = false
     @Published var downHistory: [Double] = Array(repeating: 0.08, count: 22)
     @Published var upHistory: [Double]   = Array(repeating: 0.08, count: 22)
     @Published var blockedAdsCount: UInt64 = 0
     @Published var vpnConnsCount: UInt64 = 0
     @Published var directConnsCount: UInt64 = 0
     @Published var activeConnsCount: Int = 0
+
+    var uploadUnit: String   { uploadIsMB ? l10n.unitMBps : l10n.unitKBps }
+    var downloadUnit: String { downloadIsMB ? l10n.unitMBps : l10n.unitKBps }
 
     // 100% Real, engine-wired controls (zero placebo toggles)
     @Published var smartRouting: Bool = true {
@@ -276,15 +290,28 @@ final class KestrelEngine: ObservableObject {
             if isReadyForSideEffects { restartLiveProxyIfConnected() }
         }
     }
-    @Published var tunMode: Bool = true {
+    @Published var tunMode: Bool = false {
         didSet {
-            UserDefaults.standard.set(tunMode, forKey: "verge_tun_mode")
+            guard oldValue != tunMode else { return }
+            if isReadyForSideEffects && !isPromoBuild && tunMode && !tunServiceInstalled {
+                // Never throw a surprise macOS osascript prompt in the user's face!
+                // Show our clean in-app 1-time LaunchDaemon setup dialog instead.
+                tunMode = false
+                withAnimation(.spring(duration: 0.26, bounce: 0)) {
+                    showTunInstallPrompt = true
+                }
+                return
+            }
+            UserDefaults.standard.set(tunMode, forKey: "verge_tun_mode_v2")
             if isReadyForSideEffects && !isPromoBuild && state == .connected {
                 applyLiveTunToggle()
             }
         }
     }
     @Published var tunActive: Bool = false
+    @Published var tunServiceInstalled: Bool = false
+    @Published var isInstallingTunService: Bool = false
+    @Published var showTunInstallPrompt: Bool = false
     @Published var cleanDns: Bool = true {
         didSet {
             UserDefaults.standard.set(cleanDns, forKey: "verge_clean_dns")
@@ -298,10 +325,10 @@ final class KestrelEngine: ObservableObject {
             UserDefaults.standard.set(autoConnect, forKey: "verge_auto_connect")
         }
     }
-    @Published var whitelistBypass: Bool = false {
+    @Published var whitelistBypass: Bool = true {
         didSet {
             guard oldValue != whitelistBypass else { return }
-            UserDefaults.standard.set(whitelistBypass, forKey: "verge_whitelist_bypass")
+            UserDefaults.standard.set(whitelistBypass, forKey: "verge_unified_transport_v1")
             if isReadyForSideEffects {
                 if isPromoBuild {
                     activeTunnelSni = (state == .connected && whitelistBypass) ? "max.ru" : ""
@@ -315,11 +342,13 @@ final class KestrelEngine: ObservableObject {
         }
     }
     @Published var activeTunnelSni: String = ""
+    @Published var tunnelPoolReady: Int = 0
 
     // Custom Residential SOCKS5 Proxy Chain over VPN
     @Published var customProxyEnabled: Bool = false {
         didSet {
             UserDefaults.standard.set(customProxyEnabled, forKey: "verge_cproxy_enabled")
+            lastCustomProxyFailNotified = 0
             writeCustomProxyConfigFile()
             if isReadyForSideEffects { restartLiveProxyIfConnected() }
         }
@@ -361,13 +390,25 @@ final class KestrelEngine: ObservableObject {
     private var isWindowActiveAndVisible: Bool = true
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var connectTask: Task<Void, Never>?
+    private var disconnectTask: Task<Void, Never>?
+    private var restartProxyTask: Task<Void, Never>?
     private var speedTask: Task<Void, Never>?
     private var proxyProc: Process?
+    private var proxyLogHandle: FileHandle?
     private var liveKeys: LiveCryptoConfig?
     private var lastTxBytes: UInt64 = 0
     private var lastRxBytes: UInt64 = 0
+    private var lastCustomProxyFailNotified: UInt64 = 0
     private var activeNetService: String = "Wi-Fi"
+    private var proxiedServices: Set<String> = []
     private let statsPath = "/tmp/verge_live_stats.json"
+    private let kestrelPidPath = "/tmp/verge_kestrel.pid"
+    private let kestrelLogPath: String = {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/Verge", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("kestrel.log").path
+    }()
     private let customProxyConfPath: String = {
         let dir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Verge", isDirectory: true)
@@ -380,8 +421,9 @@ final class KestrelEngine: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("live_config.json").path
     }()
-    private let socksPort = 10808
-    private let httpPort  = 10809
+    private nonisolated static let vergePortRange = 10808...10899
+    private var activeSocksPort: Int = 10808
+    private var activeHttpPort: Int  = 10809
 
     var l10n: L10n { L10n(lang: language) }
     var selectedNode: ServerNode { nodes[min(selectedNodeIndex, max(0, nodes.count - 1))] }
@@ -423,7 +465,9 @@ final class KestrelEngine: ObservableObject {
         if ud.object(forKey: "verge_adblock") != nil {
             self.adBlock = ud.bool(forKey: "verge_adblock")
         }
-        if ud.object(forKey: "verge_tun_mode") != nil {
+        if ud.object(forKey: "verge_tun_mode_v2") != nil {
+            self.tunMode = ud.bool(forKey: "verge_tun_mode_v2")
+        } else if ud.object(forKey: "verge_tun_mode") != nil {
             self.tunMode = ud.bool(forKey: "verge_tun_mode")
         }
         if ud.object(forKey: "verge_clean_dns") != nil {
@@ -432,8 +476,10 @@ final class KestrelEngine: ObservableObject {
         if ud.object(forKey: "verge_auto_connect") != nil {
             self.autoConnect = ud.bool(forKey: "verge_auto_connect")
         }
-        if ud.object(forKey: "verge_whitelist_bypass") != nil {
-            self.whitelistBypass = ud.bool(forKey: "verge_whitelist_bypass")
+        if ud.object(forKey: "verge_unified_transport_v1") != nil {
+            self.whitelistBypass = ud.bool(forKey: "verge_unified_transport_v1")
+        } else {
+            self.whitelistBypass = true
         }
 
         if isPromoBuild {
@@ -457,12 +503,14 @@ final class KestrelEngine: ObservableObject {
             let cityRu  = liveKeys?.city_ru ?? "Нью-Йорк"
             let cityEn  = liveKeys?.city_en ?? "New York"
 
+            let (code, atlPt, eurPt) = Self.inferCountryAndCoords(countryRu: cRu, countryEn: cEn)
             self.nodes = [
-                ServerNode(id: UUID(), countryRu: cRu, countryEn: cEn, cityRu: cityRu, cityEn: cityEn, ip: effIP, port: effPort, sni: effSni, code: .us, pingMs: 144, bars: 4, atlanticPoint: CGPoint(x: 0.194, y: 0.776), eurasiaPoint: CGPoint(x: 0.068, y: 0.742))
+                ServerNode(id: UUID(), countryRu: cRu, countryEn: cEn, cityRu: cityRu, cityEn: cityEn, ip: effIP, port: effPort, sni: effSni, code: code, pingMs: 144, bars: 4, atlanticPoint: atlPt, eurasiaPoint: eurPt)
             ]
             self.pingHistory = [144]
             loadSavedCustomProxy()
-            detectActiveNetworkService()
+            recoverOrphanedSystemProxyAsync()
+            refreshTunServiceStatusAsync()
             measureRealPings()
             if let saved = ud.string(forKey: Self.liveKeyDefaultsKey) {
                 if FileManager.default.fileExists(atPath: userLiveConfigPath),
@@ -493,10 +541,11 @@ final class KestrelEngine: ObservableObject {
         detectApproximateOrigin()
     }
 
-    func showToast(_ message: String, kind: ToastKind = .info, duration: Double = 3.6) {
+    func showToast(_ message: String, kind: ToastKind = .info, duration: Double = 3.6,
+                   actionTitle: String? = nil, actionId: String? = nil) {
         toastTask?.cancel()
         withAnimation(.spring(duration: 0.28, bounce: 0)) {
-            toast = StatusToast(message: message, kind: kind)
+            toast = StatusToast(message: message, kind: kind, actionTitle: actionTitle, actionId: actionId)
         }
         toastTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
@@ -505,6 +554,22 @@ final class KestrelEngine: ObservableObject {
                 withAnimation(.easeOut(duration: 0.22)) {
                     self?.toast = nil
                 }
+            }
+        }
+    }
+
+    func handleToastAction(_ actionId: String) {
+        if actionId == "disable_custom_proxy" {
+            customProxyEnabled = false
+            withAnimation(.easeOut(duration: 0.2)) { toast = nil }
+        } else if actionId == "install_tun" {
+            withAnimation(.easeOut(duration: 0.2)) { toast = nil }
+            if !isPromoBuild && !tunServiceInstalled {
+                withAnimation(.spring(duration: 0.26, bounce: 0)) {
+                    showTunInstallPrompt = true
+                }
+            } else {
+                tunMode = true
             }
         }
     }
@@ -569,6 +634,26 @@ final class KestrelEngine: ObservableObject {
         return cfg
     }
 
+    private static func inferCountryAndCoords(countryRu: String, countryEn: String) -> (CountryCode, CGPoint, CGPoint) {
+        let s = "\(countryRu) \(countryEn)".lowercased()
+        if s.contains("япон") || s.contains("japan") || s.contains("tokyo") {
+            return (.jp, CGPoint(x: 0.922, y: 0.812), CGPoint(x: 0.922, y: 0.812))
+        }
+        if s.contains("герм") || s.contains("german") || s.contains("frankfurt") {
+            return (.de, CGPoint(x: 0.722, y: 0.678), CGPoint(x: 0.145, y: 0.696))
+        }
+        if s.contains("финл") || s.contains("finland") || s.contains("helsinki") {
+            return (.fi, CGPoint(x: 0.775, y: 0.596), CGPoint(x: 0.252, y: 0.606))
+        }
+        if s.contains("брит") || s.contains("united kingdom") || s.contains("london") || s.contains("uk") {
+            return (.gb, CGPoint(x: 0.656, y: 0.664), CGPoint(x: 0.092, y: 0.698))
+        }
+        if s.contains("швец") || s.contains("sweden") || s.contains("stockholm") {
+            return (.se, CGPoint(x: 0.748, y: 0.598), CGPoint(x: 0.228, y: 0.610))
+        }
+        return (.us, CGPoint(x: 0.194, y: 0.776), CGPoint(x: 0.068, y: 0.742))
+    }
+
     private func applyNodeFromConfig(_ cfg: LiveCryptoConfig) {
         let effIP   = cfg.server_ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? Self.placeholderServerIP
         let effPort = cfg.server_port ?? 443
@@ -577,10 +662,11 @@ final class KestrelEngine: ObservableObject {
         let cEn     = cfg.country_en ?? "Custom VPS"
         let cityRu  = cfg.city_ru ?? effIP
         let cityEn  = cfg.city_en ?? effIP
+        let (code, atlPt, eurPt) = Self.inferCountryAndCoords(countryRu: cRu, countryEn: cEn)
         self.nodes = [
             ServerNode(id: UUID(), countryRu: cRu, countryEn: cEn, cityRu: cityRu, cityEn: cityEn,
-                       ip: effIP, port: effPort, sni: effSni, code: .us, pingMs: 80, bars: 4,
-                       atlanticPoint: CGPoint(x: 0.194, y: 0.776), eurasiaPoint: CGPoint(x: 0.068, y: 0.742))
+                       ip: effIP, port: effPort, sni: effSni, code: code, pingMs: 80, bars: 4,
+                       atlanticPoint: atlPt, eurasiaPoint: eurPt)
         ]
         self.selectedNodeIndex = 0
         self.pingHistory = [80]
@@ -658,14 +744,23 @@ final class KestrelEngine: ObservableObject {
     }
 
     func detectApproximateOrigin() {
+        guard state == .disconnected else { return }
         Task {
+            // Direct ephemeral session with proxy disabled so we never detect the VPN exit IP as user's origin
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.connectionProxyDictionary = [:]
+            cfg.timeoutIntervalForRequest = 3.5
+            cfg.timeoutIntervalForResource = 4.5
+            let session = URLSession(configuration: cfg)
+            defer { session.invalidateAndCancel() }
+
             let endpoints = ["https://ipwho.is/", "https://get.geojs.io/v1/ip/geo.json"]
             for rawUrl in endpoints {
                 guard let url = URL(string: rawUrl) else { continue }
                 var req = URLRequest(url: url, timeoutInterval: 3.5)
                 req.cachePolicy = .reloadIgnoringLocalCacheData
                 do {
-                    let (data, _) = try await URLSession.shared.data(for: req)
+                    let (data, _) = try await session.data(for: req)
                     if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
                         let lat: Double? = (json["latitude"] as? Double)
                             ?? (json["latitude"] as? String).flatMap(Double.init)
@@ -674,6 +769,7 @@ final class KestrelEngine: ObservableObject {
                         if let lat, let lon {
                             let mapped = Self.bucketRegion(lat: lat, lon: lon)
                             await MainActor.run {
+                                guard self.state == .disconnected else { return }
                                 self.originRegion = mapped
                                 self.detectedRegionNote = "IP ~250 km"
                             }
@@ -958,8 +1054,6 @@ final class KestrelEngine: ObservableObject {
         }
 
         let testConf = "/tmp/verge_proxy_test_\(Int.random(in: 1000...9999)).conf"
-        let testHttpPort = 18899
-        let testSocksPort = 18898
         let cfgText = "mode=all\nhost=\(h)\nport=\(p)\nuser=\(user)\npass=\(pass)\n"
         try? cfgText.write(toFile: testConf, atomically: true, encoding: .utf8)
         chmod(testConf, 0o600)
@@ -972,7 +1066,8 @@ final class KestrelEngine: ObservableObject {
 
         Task.detached(priority: .userInitiated) {
             defer { try? FileManager.default.removeItem(atPath: testConf) }
-            guard let bin, let keys else {
+            guard let bin, let keys,
+                  let (testSocksPort, testHttpPort) = Self.allocateFreePortPair(startingAt: 18850, maxPort: 18950) else {
                 await MainActor.run { self.proxyCheckState = .failed(failMsg) }
                 return
             }
@@ -990,13 +1085,10 @@ final class KestrelEngine: ObservableObject {
             if !physIface.isEmpty {
                 env["KESTREL_BIND_IF"] = physIface
             }
-            if useWhitelist {
-                env["KESTREL_MOBILE_BYPASS"] = "1"
-                env["KESTREL_WHITELIST_SNI"] = "max.ru"
-            }
+            env["KESTREL_MOBILE_BYPASS"] = useWhitelist ? "1" : "0"
             proc.environment = env
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
             do {
                 try proc.run()
             } catch {
@@ -1054,11 +1146,22 @@ final class KestrelEngine: ObservableObject {
 
     private func startConnect() {
         connectTask?.cancel()
+        disconnectTask?.cancel()
+        restartProxyTask?.cancel()
+
+        if !isPromoBuild {
+            let node = selectedNode
+            guard liveKeys != nil, !node.ip.isEmpty, node.ip != Self.placeholderServerIP else {
+                showToast(l10n.toastNoLiveCfg, kind: .warning)
+                return
+            }
+        }
+
         withAnimation(.spring(duration: 0.28, bounce: 0)) {
             state = .connecting
             elapsedSeconds = 0
-            uploadVal = 0; uploadUnit = "KB/S"
-            downloadVal = 0; downloadUnit = "KB/S"
+            uploadVal = 0; uploadIsMB = false
+            downloadVal = 0; downloadIsMB = false
             blockedAdsCount = 0
             vpnConnsCount = 0
             directConnsCount = 0
@@ -1067,14 +1170,14 @@ final class KestrelEngine: ObservableObject {
 
         if isPromoBuild {
             connectTask = Task {
-                try? await Task.sleep(nanoseconds: 850_000_000)
+                try? await Task.sleep(nanoseconds: 820_000_000)
                 guard !Task.isCancelled else { return }
-                withAnimation(.spring(duration: 0.42, bounce: 0)) {
+                withAnimation(.spring(duration: 0.40, bounce: 0)) {
                     state = .connected
                     tunActive = tunMode
                     activeTunnelSni = whitelistBypass ? "max.ru" : ""
-                    uploadVal = 24; uploadUnit = "MB/S"
-                    downloadVal = 300; downloadUnit = "MB/S"
+                    uploadVal = 24; uploadIsMB = true
+                    downloadVal = 300; downloadIsMB = true
                     blockedAdsCount = 14
                     vpnConnsCount = 38
                     directConnsCount = 11
@@ -1085,32 +1188,111 @@ final class KestrelEngine: ObservableObject {
             }
         } else {
             connectTask = Task {
-                let ok = startLiveKestrelDaemon()
-                if !ok {
-                    showToast(l10n.toastConnectFail, kind: .warning)
-                    disconnect()
-                    return
-                }
-                let ready = await waitForLocalProxyReady(timeoutMs: 2500)
+                // Detect active network service & physical NIC off the main thread (zero UI freeze)
+                let netInfo = await Task.detached(priority: .userInitiated) {
+                    Self.detectActiveNetworkServiceAndInterface()
+                }.value
                 guard !Task.isCancelled else { return }
-                if !ready {
-                    showToast(l10n.toastConnectFail, kind: .warning)
+                if !netInfo.service.isEmpty {
+                    self.activeNetService = netInfo.service
+                }
+
+                await stopLiveKestrelDaemonAsync()
+                guard !Task.isCancelled else { return }
+
+                // Allocate a guaranteed-free local port pair (10808..10899) with up to 3 race-safe attempts
+                var startedDaemon = false
+                var searchFrom = 10808
+                for _ in 0..<3 {
+                    guard !Task.isCancelled else { return }
+                    let pair = await Task.detached(priority: .userInitiated) {
+                        Self.allocateFreePortPair(startingAt: searchFrom, maxPort: 10899)
+                    }.value
+                    guard let pair else { break }
+                    self.activeSocksPort = pair.socks
+                    self.activeHttpPort = pair.http
+
+                    if startLiveKestrelDaemon(physIface: netInfo.iface) {
+                        // Brief check for immediate fail-fast bind race
+                        try? await Task.sleep(nanoseconds: 140_000_000)
+                        if let p = self.proxyProc, p.isRunning {
+                            startedDaemon = true
+                            break
+                        }
+                    }
+                    searchFrom = pair.http + 1
+                }
+
+                guard !Task.isCancelled else { return }
+                if !startedDaemon {
+                    showToast(l10n.toastPortBusy, kind: .warning)
                     disconnect()
                     return
                 }
-                applyMacSystemProxy(enable: true)
+
+                // Honest tunnel readiness check: wait for real encrypted pool_ready > 0 BEFORE touching system proxy!
+                let tunnelReady = await waitForTunnelReady(timeoutMs: 9000)
+                guard !Task.isCancelled else { return }
+                if !tunnelReady {
+                    showToast(l10n.toastConnectFail, kind: .warning, duration: 4.5)
+                    disconnect()
+                    return
+                }
+
+                let svc = self.activeNetService
+                let hPort = self.activeHttpPort
+                let sPort = self.activeSocksPort
+                var usePureTun = false
+
                 if tunMode {
-                    let startedTun = await startLiveTunHelper()
-                    self.tunActive = startedTun
-                    if startedTun {
-                        showToast(l10n.toastTunReady, kind: .success, duration: 3.0)
+                    let daemonAlive = await Task.detached(priority: .userInitiated) {
+                        Self.pingTunDaemonSync()
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    self.tunServiceInstalled = daemonAlive
+                    if daemonAlive {
+                        // Pure L3 TUN mode (like iOS NEPacketTunnel & Shadowrocket): keep System Proxy OFF
+                        // so Electron/Antigravity/gRPC/browsers route cleanly via utun + mapdns with zero double-proxying.
+                        await Task.detached(priority: .userInitiated) {
+                            Self.disableAllVergeSystemProxiesSync(extraServices: [svc])
+                        }.value
+                        guard !Task.isCancelled else { return }
+                        let startedTun = await startLiveTunHelper(physGateway: netInfo.gw)
+                        guard !Task.isCancelled else { return }
+                        if startedTun {
+                            usePureTun = true
+                            self.tunActive = true
+                            self.proxiedServices.removeAll()
+                            showToast(l10n.toastTunReady, kind: .success, duration: 3.0)
+                        } else {
+                            self.tunActive = false
+                            showToast(l10n.toastTunFallback, kind: .warning, duration: 4.5)
+                        }
                     } else {
-                        showToast(l10n.toastTunFallback, kind: .warning, duration: 4.5)
+                        self.tunActive = false
+                        self.tunMode = false
                     }
                 } else {
                     self.tunActive = false
                 }
-                withAnimation(.spring(duration: 0.42, bounce: 0)) {
+
+                if !usePureTun {
+                    self.proxiedServices.insert(svc)
+                    await Task.detached(priority: .userInitiated) {
+                        Self.applyMacSystemProxySync(services: [svc], enable: true, httpPort: hPort, socksPort: sPort)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    if !self.tunServiceInstalled {
+                        showToast(
+                            l10n.toastProxyNeedsTun,
+                            kind: .info,
+                            duration: 6.0,
+                            actionTitle: l10n.toastEnableTunBtn,
+                            actionId: "install_tun"
+                        )
+                    }
+                }
+                withAnimation(.spring(duration: 0.40, bounce: 0)) {
                     state = .connected
                     downHistory = Array(repeating: 0.08, count: 22)
                     upHistory   = Array(repeating: 0.08, count: 22)
@@ -1123,14 +1305,37 @@ final class KestrelEngine: ObservableObject {
     private func applyLiveTunToggle() {
         Task { [weak self] in
             guard let self, self.state == .connected, !self.isPromoBuild else { return }
+            let netInfo = await Task.detached(priority: .userInitiated) {
+                Self.detectActiveNetworkServiceAndInterface()
+            }.value
+            if !netInfo.service.isEmpty { self.activeNetService = netInfo.service }
+            let svc = self.activeNetService
+            let hPort = self.activeHttpPort
+            let sPort = self.activeSocksPort
+
             if self.tunMode {
-                let ok = await self.startLiveTunHelper()
+                let ok = await self.startLiveTunHelper(physGateway: netInfo.gw)
+                guard self.state == .connected else { return }
                 self.tunActive = ok
-                self.showToast(ok ? self.l10n.toastTunReady : self.l10n.toastTunFallback,
-                               kind: ok ? .success : .warning)
+                if ok {
+                    let servicesToClean = self.proxiedServices.isEmpty ? [svc] : Array(self.proxiedServices)
+                    self.proxiedServices.removeAll()
+                    await Task.detached(priority: .userInitiated) {
+                        Self.disableAllVergeSystemProxiesSync(extraServices: servicesToClean)
+                    }.value
+                    self.showToast(self.l10n.toastTunReady, kind: .success, duration: 3.2)
+                } else {
+                    self.tunMode = false
+                    self.showToast(self.l10n.toastTunFallback, kind: .warning, duration: 4.5)
+                }
             } else {
-                self.stopLiveTunHelperIfNeeded()
+                await self.stopLiveTunHelperIfNeededAsync()
+                guard self.state == .connected else { return }
                 self.tunActive = false
+                self.proxiedServices.insert(svc)
+                await Task.detached(priority: .userInitiated) {
+                    Self.applyMacSystemProxySync(services: [svc], enable: true, httpPort: hPort, socksPort: sPort)
+                }.value
             }
         }
     }
@@ -1138,21 +1343,45 @@ final class KestrelEngine: ObservableObject {
     func disconnect() {
         stopSpeedTest()
         connectTask?.cancel()
+        restartProxyTask?.cancel()
         timer?.invalidate()
         timer = nil
-        if !isPromoBuild {
-            stopLiveTunHelperIfNeeded()
-            applyMacSystemProxy(enable: false)
-            stopLiveKestrelDaemon()
-        }
+
+        let wasTun = tunActive
         tunActive = false
         activeTunnelSni = ""
-        withAnimation(.spring(duration: 0.30, bounce: 0)) {
+        tunnelPoolReady = 0
+        lastCustomProxyFailNotified = 0
+        withAnimation(.spring(duration: 0.28, bounce: 0)) {
             state = .disconnected
             elapsedSeconds = 0
-            uploadVal = 0; uploadUnit = "KB/S"
-            downloadVal = 0; downloadUnit = "KB/S"
+            uploadVal = 0; uploadIsMB = false
+            downloadVal = 0; downloadIsMB = false
             activeConnsCount = 0
+        }
+
+        if !isPromoBuild {
+            let servicesToClean = proxiedServices.isEmpty ? [activeNetService] : Array(proxiedServices)
+            proxiedServices.removeAll()
+            let hPort = activeHttpPort
+            let sPort = activeSocksPort
+            let pidFile = kestrelPidPath
+            let stFile = statsPath
+            let existingProc = proxyProc
+            proxyProc = nil
+            try? proxyLogHandle?.close()
+            proxyLogHandle = nil
+
+            disconnectTask?.cancel()
+            disconnectTask = Task.detached(priority: .userInitiated) {
+                if wasTun || FileManager.default.fileExists(atPath: "/tmp/verge_tun.pid") ||
+                   FileManager.default.fileExists(atPath: "/tmp/verge_tun_state.env") {
+                    Self.stopTunViaDaemonSync()
+                }
+                Self.disableAllVergeSystemProxiesSync(extraServices: servicesToClean)
+                Self.terminateKestrelProcessSync(proc: existingProc, socksPort: sPort, httpPort: hPort, pidPath: pidFile, statsPath: stFile)
+                Self.verifyNetworkRestoredSync(services: servicesToClean)
+            }
         }
     }
 
@@ -1160,11 +1389,24 @@ final class KestrelEngine: ObservableObject {
         autoPingTimer?.invalidate()
         autoPingTimer = nil
         toastTask?.cancel()
+        connectTask?.cancel()
+        restartProxyTask?.cancel()
+        disconnectTask?.cancel()
         stopSpeedTest()
         if !isPromoBuild {
-            stopLiveTunHelperIfNeeded()
-            applyMacSystemProxy(enable: false)
-            stopLiveKestrelDaemon()
+            let servicesToClean = proxiedServices.isEmpty ? [activeNetService] : Array(proxiedServices)
+            proxiedServices.removeAll()
+            if tunActive || FileManager.default.fileExists(atPath: "/tmp/verge_tun.pid") ||
+               FileManager.default.fileExists(atPath: "/tmp/verge_tun_state.env") {
+                Self.stopTunViaDaemonSync()
+            }
+            Self.disableAllVergeSystemProxiesSync(extraServices: servicesToClean)
+            Self.terminateKestrelProcessSync(proc: proxyProc, socksPort: activeSocksPort, httpPort: activeHttpPort,
+                                             pidPath: kestrelPidPath, statsPath: statsPath)
+            Self.verifyNetworkRestoredSync(services: servicesToClean)
+            proxyProc = nil
+            try? proxyLogHandle?.close()
+            proxyLogHandle = nil
         }
     }
 
@@ -1295,10 +1537,10 @@ final class KestrelEngine: ObservableObject {
             cfg.connectionProxyDictionary = [
                 kCFNetworkProxiesHTTPEnable as String: 1,
                 kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
-                kCFNetworkProxiesHTTPPort as String: httpPort,
+                kCFNetworkProxiesHTTPPort as String: activeHttpPort,
                 kCFNetworkProxiesHTTPSEnable as String: 1,
                 kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
-                kCFNetworkProxiesHTTPSPort as String: httpPort
+                kCFNetworkProxiesHTTPSPort as String: activeHttpPort
             ]
         } else {
             cfg.connectionProxyDictionary = [:]
@@ -1497,8 +1739,10 @@ final class KestrelEngine: ObservableObject {
     func selectNode(index: Int) {
         guard index >= 0 && index < nodes.count else { return }
         let wasConnected = (state == .connected)
+        let basePing = nodes[index].pingMs
         withAnimation(.spring(duration: 0.32, bounce: 0)) {
             selectedNodeIndex = index
+            pingHistory = [basePing - 1, basePing, basePing + 1, basePing]
         }
         if wasConnected {
             startConnect()
@@ -1507,13 +1751,60 @@ final class KestrelEngine: ObservableObject {
 
     private func restartLiveProxyIfConnected() {
         guard !isPromoBuild && state == .connected else { return }
-        stopLiveKestrelDaemon()
-        _ = startLiveKestrelDaemon()
+        restartProxyTask?.cancel()
+        restartProxyTask = Task { [weak self] in
+            guard let self else { return }
+            let netInfo = await Task.detached(priority: .userInitiated) {
+                Self.detectActiveNetworkServiceAndInterface()
+            }.value
+            guard !Task.isCancelled, self.state == .connected else { return }
+            await self.stopLiveKestrelDaemonAsync()
+            guard !Task.isCancelled, self.state == .connected else { return }
+            let ok = self.startLiveKestrelDaemon(physIface: netInfo.iface)
+            if ok {
+                _ = await self.waitForTunnelReady(timeoutMs: 6000)
+            }
+        }
+    }
+
+    // MARK: - Dynamic Free Local Port Allocator (Eliminates Address-Already-In-Use)
+    private nonisolated static func isLocalPortFree(_ port: Int) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port)).bigEndian
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
+        let res = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                bind(fd, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return res == 0
+    }
+
+    private nonisolated static func allocateFreePortPair(startingAt startPort: Int, maxPort: Int) -> (socks: Int, http: Int)? {
+        var p = startPort
+        while p + 1 <= maxPort {
+            if isLocalPortFree(p) && isLocalPortFree(p + 1) {
+                return (p, p + 1)
+            }
+            p += 2
+        }
+        return nil
     }
 
     // MARK: - Real Kestrel C99 Proxy Subprocess + macOS System Proxy
-    private func startLiveKestrelDaemon() -> Bool {
-        stopLiveKestrelDaemon()
+    private func openKestrelLogHandle() -> FileHandle? {
+        FileManager.default.createFile(atPath: kestrelLogPath, contents: nil, attributes: nil)
+        guard let fh = FileHandle(forWritingAtPath: kestrelLogPath) else { return nil }
+        try? fh.truncate(atOffset: 0)
+        return fh
+    }
+
+    private func startLiveKestrelDaemon(physIface: String) -> Bool {
         guard let bin = Bundle.main.url(forResource: "kestrel-proxy", withExtension: nil),
               let keys = liveKeys else {
             return false
@@ -1521,6 +1812,7 @@ final class KestrelEngine: ObservableObject {
         try? FileManager.default.removeItem(atPath: statsPath)
         lastTxBytes = 0
         lastRxBytes = 0
+        lastCustomProxyFailNotified = 0
 
         writeCustomProxyConfigFile()
         let node = selectedNode
@@ -1529,8 +1821,8 @@ final class KestrelEngine: ObservableObject {
         let adListPath = Bundle.main.url(forResource: "adblock", withExtension: "list")?.path ?? "-"
         proc.arguments = [
             "client",
-            "\(socksPort)",
-            "\(httpPort)",
+            "\(activeSocksPort)",
+            "\(activeHttpPort)",
             node.ip,
             "\(node.port)",
             node.sni,
@@ -1543,42 +1835,62 @@ final class KestrelEngine: ObservableObject {
             adListPath,
             customProxyConfPath
         ]
-        // Bind outgoing kestrel sockets to the physical Wi-Fi/Ethernet interface (IP_BOUND_IF)
+        // Bind outgoing kestrel sockets to the physical NIC (IP_BOUND_IF)
         // so L3 TUN mode (utun) NEVER loops server or DIRECT traffic!
         var env = ProcessInfo.processInfo.environment
-        let (physIface, _) = Self.detectPhysicalInterfaceAndGateway()
         if !physIface.isEmpty {
             env["KESTREL_BIND_IF"] = physIface
         }
-        if whitelistBypass {
-            env["KESTREL_MOBILE_BYPASS"] = "1"
-            env["KESTREL_WHITELIST_SNI"] = "max.ru"
-        } else {
-            env.removeValue(forKey: "KESTREL_MOBILE_BYPASS")
-            env.removeValue(forKey: "KESTREL_WHITELIST_SNI")
-        }
+        // Unified Kestrel v6 Transport (3-segment SNI fragmentation + whitelist cascade) ON by default
+        env["KESTREL_MOBILE_BYPASS"] = whitelistBypass ? "1" : "0"
+        env.removeValue(forKey: "KESTREL_WHITELIST_SNI")
         proc.environment = env
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
+        // Never use unread Pipe() here - a full 64KB pipe buffer blocks kestrel-proxy forever!
+        proc.standardOutput = FileHandle.nullDevice
+        try? proxyLogHandle?.close()
+        proxyLogHandle = openKestrelLogHandle()
+        proc.standardError = proxyLogHandle ?? FileHandle.nullDevice
         do {
             try proc.run()
             self.proxyProc = proc
+            try? "\(proc.processIdentifier)\n".write(toFile: kestrelPidPath, atomically: true, encoding: .utf8)
             return true
         } catch {
+            try? proxyLogHandle?.close()
+            proxyLogHandle = nil
             return false
         }
     }
 
-    private func waitForLocalProxyReady(timeoutMs: Int) async -> Bool {
-        let port = UInt16(httpPort)
+    /// Waits for kestrel-proxy to both listen locally AND complete at least one real encrypted
+    /// handshake with the VPS (pool_ready > 0 in stats_file) BEFORE enabling macOS system proxy.
+    private func waitForTunnelReady(timeoutMs: Int) async -> Bool {
+        let port = UInt16(activeHttpPort)
+        let stPath = statsPath
         let deadline = CFAbsoluteTimeGetCurrent() + Double(timeoutMs) / 1000.0
+        var localListening = false
+
         while CFAbsoluteTimeGetCurrent() < deadline {
             if Task.isCancelled { return false }
-            let alive = await Task.detached(priority: .userInitiated) {
-                Self.tcpPingMs(host: "127.0.0.1", port: port, timeoutMs: 250) != nil
-            }.value
-            if alive { return true }
-            try? await Task.sleep(nanoseconds: 60_000_000)
+            if let p = proxyProc, !p.isRunning { return false }
+
+            if !localListening {
+                localListening = await Task.detached(priority: .userInitiated) {
+                    Self.tcpPingMs(host: "127.0.0.1", port: port, timeoutMs: 250) != nil
+                }.value
+            }
+
+            if localListening,
+               let data = try? Data(contentsOf: URL(fileURLWithPath: stPath)),
+               let st = try? JSONDecoder().decode(LiveStatsPayload.self, from: data),
+               let ready = st.pool_ready, ready > 0 {
+                self.tunnelPoolReady = ready
+                if let sni = st.active_sni, !sni.isEmpty {
+                    self.activeTunnelSni = sni
+                }
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 120_000_000)
         }
         return false
     }
@@ -1590,10 +1902,15 @@ final class KestrelEngine: ObservableObject {
         p.arguments = args
         let pipe = Pipe()
         p.standardOutput = pipe
-        p.standardError = Pipe()
-        try? p.run()
+        p.standardError = FileHandle.nullDevice
+        do {
+            try p.run()
+        } catch {
+            return ""
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+        return String(data: data, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
@@ -1601,7 +1918,9 @@ final class KestrelEngine: ObservableObject {
         let tbl = shellOut("/usr/sbin/netstat", ["-rn", "-f", "inet"])
         for line in tbl.split(separator: "\n") {
             let cols = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-            if cols.count >= 4 && cols[0] == "default" && cols[3].hasPrefix("en") && !cols[1].hasPrefix("link#") {
+            if cols.count >= 4 && cols[0] == "default"
+                && !cols[3].hasPrefix("utun") && !cols[3].hasPrefix("lo")
+                && !cols[1].hasPrefix("link#") {
                 return (cols[3], cols[1])
             }
         }
@@ -1615,11 +1934,11 @@ final class KestrelEngine: ObservableObject {
                 if !v.isEmpty && !v.hasPrefix("link#") { gw = v }
             } else if trimmed.hasPrefix("interface:") {
                 let v = trimmed.replacingOccurrences(of: "interface:", with: "").trimmingCharacters(in: .whitespaces)
-                if v.hasPrefix("en") { iface = v }
+                if !v.hasPrefix("utun") && !v.hasPrefix("lo") { iface = v }
             }
         }
         if iface.isEmpty {
-            for candidate in ["en0", "en1", "en2", "en3"] {
+            for candidate in ["en0", "en1", "en2", "en3", "en4", "en5", "en6", "en7"] {
                 let ip = shellOut("/usr/sbin/ipconfig", ["getifaddr", candidate])
                 if !ip.isEmpty && !ip.hasPrefix("169.254.") {
                     iface = candidate
@@ -1630,101 +1949,383 @@ final class KestrelEngine: ObservableObject {
         return (iface, gw)
     }
 
-    private func startLiveTunHelper() async -> Bool {
-        guard let helper = Bundle.main.url(forResource: "verge_tun_helper", withExtension: "sh")?.path,
-              let tunBin = Bundle.main.url(forResource: "hev-socks5-tunnel", withExtension: nil)?.path else {
-            return false
+    /// Maps the live physical NIC (Wi-Fi, iPhone USB, USB/Thunderbolt Ethernet, etc.) to its exact macOS networksetup service name.
+    private nonisolated static func detectActiveNetworkServiceAndInterface() -> (service: String, iface: String, gw: String) {
+        let (iface, gw) = detectPhysicalInterfaceAndGateway()
+        let hwOut = shellOut("/usr/sbin/networksetup", ["-listallhardwareports"])
+        let svcOut = shellOut("/usr/sbin/networksetup", ["-listallnetworkservices"])
+        let enabledServices = Set(
+            svcOut.split(separator: "\n")
+                .map { String($0).trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && !$0.hasPrefix("An asterisk") && !$0.hasPrefix("*") }
+        )
+
+        var currentPort = ""
+        if !iface.isEmpty {
+            for line in hwOut.split(separator: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("Hardware Port:") {
+                    currentPort = trimmed.replacingOccurrences(of: "Hardware Port:", with: "").trimmingCharacters(in: .whitespaces)
+                } else if trimmed.hasPrefix("Device:") {
+                    let dev = trimmed.replacingOccurrences(of: "Device:", with: "").trimmingCharacters(in: .whitespaces)
+                    if dev == iface && enabledServices.contains(currentPort) {
+                        return (currentPort, iface, gw)
+                    }
+                }
+            }
         }
+
+        if enabledServices.contains("Wi-Fi") {
+            return ("Wi-Fi", iface, gw)
+        }
+        if let first = enabledServices.sorted().first {
+            return (first, iface, gw)
+        }
+        return ("Wi-Fi", iface, gw)
+    }
+
+    /// Cleans up orphaned Verge system proxies (127.0.0.1:10808..10899) and stale TUN state left behind by an unclean crash or reboot.
+    private func recoverOrphanedSystemProxyAsync() {
+        let pidFile = kestrelPidPath
+        let stFile = statsPath
+        Task.detached(priority: .utility) {
+            let netInfo = Self.detectActiveNetworkServiceAndInterface()
+            await MainActor.run {
+                if !netInfo.service.isEmpty { self.activeNetService = netInfo.service }
+            }
+
+            // If a previous Verge kestrel-proxy died unexpectedly, clean up stale TUN + proxies across all services
+            let hasLiveOwnKestrel: Bool = {
+                guard let raw = try? String(contentsOfFile: pidFile, encoding: .utf8),
+                      let pid = Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      pid > 1 else {
+                    return false
+                }
+                return kill(pid, 0) == 0
+            }()
+
+            if !hasLiveOwnKestrel {
+                if FileManager.default.fileExists(atPath: "/tmp/verge_tun.pid") ||
+                   FileManager.default.fileExists(atPath: "/tmp/verge_tun_state.env") {
+                    Self.stopTunViaDaemonSync()
+                }
+                Self.disableAllVergeSystemProxiesSync(extraServices: [])
+                try? FileManager.default.removeItem(atPath: pidFile)
+                try? FileManager.default.removeItem(atPath: stFile)
+            }
+        }
+    }
+
+    // MARK: - Passwordless L3 TUN Control via Installed LaunchDaemon (/var/run/verge_tun.sock)
+    private nonisolated static let tunSocketPath = "/var/run/verge_tun.sock"
+
+    private nonisolated static func sendTunDaemonCommandSync(_ command: String, timeoutSec: Int = 5) -> String? {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var tv = timeval(tv_sec: timeoutSec, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(tunSocketPath.utf8CString)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+        guard pathBytes.count <= maxLen else { return nil }
+        withUnsafeMutableBytes(of: &addr.sun_path) { rawBuf in
+            for i in 0..<pathBytes.count {
+                rawBuf[i] = UInt8(bitPattern: pathBytes[i])
+            }
+        }
+
+        let connectRes = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connectRes == 0 else { return nil }
+
+        let payload = Array((command + "\n").utf8)
+        let sent = payload.withUnsafeBytes { ptr in
+            write(fd, ptr.baseAddress, payload.count)
+        }
+        guard sent == payload.count else { return nil }
+
+        var buf = [UInt8](repeating: 0, count: 128)
+        let n = read(fd, &buf, buf.count - 1)
+        guard n > 0 else { return nil }
+        return String(bytes: buf[0..<n], encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private nonisolated static func pingTunDaemonSync() -> Bool {
+        return sendTunDaemonCommandSync("PING", timeoutSec: 1) == "PONG"
+    }
+
+    private nonisolated static func stopTunViaDaemonSync() {
+        _ = sendTunDaemonCommandSync("STOP", timeoutSec: 4)
+    }
+
+    func refreshTunServiceStatusAsync() {
+        guard !isPromoBuild else {
+            tunServiceInstalled = true
+            return
+        }
+        Task.detached(priority: .utility) {
+            let alive = Self.pingTunDaemonSync()
+            await MainActor.run {
+                self.tunServiceInstalled = alive
+                if !alive && self.tunMode {
+                    self.tunMode = false
+                } else if alive && UserDefaults.standard.object(forKey: "verge_tun_mode_v2") == nil {
+                    self.tunMode = true
+                }
+            }
+        }
+    }
+
+    /// One-time privileged installation of /Library/LaunchDaemons/io.verge.kestrel.tun.plist.
+    /// After this single approval, all future TUN start/stop operations happen via UNIX socket with ZERO password prompts!
+    func installTunService() {
+        guard !isPromoBuild, !isInstallingTunService else { return }
+        guard let daemonSrc = Bundle.main.url(forResource: "verge-tun-daemon", withExtension: nil)?.path,
+              let helperSrc = Bundle.main.url(forResource: "verge_tun_helper", withExtension: "sh")?.path,
+              let tunSrc    = Bundle.main.url(forResource: "hev-socks5-tunnel", withExtension: nil)?.path else {
+            showToast(l10n.toastTunFallback, kind: .warning)
+            showTunInstallPrompt = false
+            return
+        }
+
+        isInstallingTunService = true
+        Task {
+            let installed = await Task.detached(priority: .userInitiated) { () -> Bool in
+                let plistContent = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0">
+                <dict>
+                    <key>Label</key>
+                    <string>io.verge.kestrel.tun</string>
+                    <key>ProgramArguments</key>
+                    <array>
+                        <string>/Library/Application Support/Verge/verge-tun-daemon</string>
+                    </array>
+                    <key>RunAtLoad</key>
+                    <true/>
+                    <key>KeepAlive</key>
+                    <true/>
+                </dict>
+                </plist>
+                """
+                let tmpPlist = "/tmp/verge_tun_daemon_install.plist"
+                try? plistContent.write(toFile: tmpPlist, atomically: true, encoding: .utf8)
+                defer { try? FileManager.default.removeItem(atPath: tmpPlist) }
+
+                let dstDir = "/Library/Application Support/Verge"
+                let plistDst = "/Library/LaunchDaemons/io.verge.kestrel.tun.plist"
+                let installCmd = """
+                mkdir -p "\(dstDir)" && \
+                cp "\(daemonSrc)" "\(dstDir)/verge-tun-daemon" && \
+                cp "\(helperSrc)" "\(dstDir)/verge_tun_helper.sh" && \
+                cp "\(tunSrc)" "\(dstDir)/hev-socks5-tunnel" && \
+                chown root:wheel "\(dstDir)/verge-tun-daemon" "\(dstDir)/verge_tun_helper.sh" "\(dstDir)/hev-socks5-tunnel" && \
+                chmod 755 "\(dstDir)/verge-tun-daemon" "\(dstDir)/verge_tun_helper.sh" "\(dstDir)/hev-socks5-tunnel" && \
+                cp "\(tmpPlist)" "\(plistDst)" && \
+                chown root:wheel "\(plistDst)" && chmod 644 "\(plistDst)" && \
+                launchctl bootout system/io.verge.kestrel.tun 2>/dev/null || true; \
+                launchctl bootstrap system "\(plistDst)"
+                """
+                let escaped = installCmd
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                proc.arguments = ["-e", "do shell script \"\(escaped)\" with administrator privileges"]
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                try? proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else { return false }
+
+                // Wait up to 2.0s for launchd to start verge-tun-daemon and bind /var/run/verge_tun.sock
+                for _ in 0..<20 {
+                    if Self.pingTunDaemonSync() { return true }
+                    usleep(100_000)
+                }
+                return false
+            }.value
+
+            self.isInstallingTunService = false
+            self.tunServiceInstalled = installed
+            withAnimation(.spring(duration: 0.24, bounce: 0)) {
+                self.showTunInstallPrompt = false
+            }
+            if installed {
+                self.tunMode = true
+                if self.state != .connected {
+                    self.showToast(self.l10n.toastTunInstalled, kind: .success, duration: 4.0)
+                }
+            } else {
+                self.tunMode = false
+                self.showToast(self.l10n.toastTunInstallFail, kind: .info, duration: 3.6)
+            }
+        }
+    }
+
+    private func startLiveTunHelper(physGateway: String) async -> Bool {
         let serverIP = selectedNode.ip
         let netSvc = activeNetService
-        let socks = socksPort
+        let socks = activeSocksPort
         let dnsFlag = cleanDns ? "1" : "0"
-        let (_, gw) = Self.detectPhysicalInterfaceAndGateway()
+        let gwField = physGateway.isEmpty ? "-" : physGateway
+        let cmd = "START\t\(socks)\t\(serverIP)\t\(dnsFlag)\t\(gwField)\t\(netSvc)"
 
         return await Task.detached(priority: .userInitiated) {
-            let cmd = "\"\(helper)\" start \(socks) \"\(serverIP)\" \"\(netSvc)\" \"\(gw)\" \"\(tunBin)\" \(dnsFlag)"
-            let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            proc.arguments = ["-e", "do shell script \"\(escaped)\" with administrator privileges"]
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
-            try? proc.run()
-            proc.waitUntilExit()
-            return proc.terminationStatus == 0
+            Self.sendTunDaemonCommandSync(cmd, timeoutSec: 8) == "OK"
         }.value
     }
 
-    private func stopLiveTunHelperIfNeeded() {
-        guard tunActive || FileManager.default.fileExists(atPath: "/tmp/verge_tun.pid") else { return }
-        guard let helper = Bundle.main.url(forResource: "verge_tun_helper", withExtension: "sh")?.path else { return }
-        let cmd = "\"\(helper)\" stop"
-        let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", "do shell script \"\(escaped)\" with administrator privileges"]
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
-        try? proc.run()
-        proc.waitUntilExit()
+    private func stopLiveTunHelperIfNeededAsync() async {
+        guard tunActive || FileManager.default.fileExists(atPath: "/tmp/verge_tun.pid") ||
+              FileManager.default.fileExists(atPath: "/tmp/verge_tun_state.env") else { return }
+        await Task.detached(priority: .userInitiated) {
+            Self.stopTunViaDaemonSync()
+        }.value
     }
 
-    private func stopLiveKestrelDaemon() {
-        if let p = proxyProc, p.isRunning {
+    private func stopLiveKestrelDaemonAsync() async {
+        let existing = proxyProc
+        proxyProc = nil
+        try? proxyLogHandle?.close()
+        proxyLogHandle = nil
+        let sPort = activeSocksPort
+        let hPort = activeHttpPort
+        let pidFile = kestrelPidPath
+        let stFile = statsPath
+        await Task.detached(priority: .userInitiated) {
+            Self.terminateKestrelProcessSync(proc: existing, socksPort: sPort, httpPort: hPort, pidPath: pidFile, statsPath: stFile)
+        }.value
+    }
+
+    private nonisolated static func terminateKestrelProcessSync(proc: Process?, socksPort: Int, httpPort: Int,
+                                                              pidPath: String, statsPath: String) {
+        if let p = proc, p.isRunning {
             p.terminate()
             p.waitUntilExit()
         }
-        proxyProc = nil
+        if let raw = try? String(contentsOfFile: pidPath, encoding: .utf8),
+           let pid = Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+           pid > 1 {
+            if kill(pid, SIGTERM) == 0 {
+                for _ in 0..<15 {
+                    if kill(pid, 0) != 0 { break }
+                    usleep(40_000)
+                }
+                if kill(pid, 0) == 0 {
+                    _ = kill(pid, SIGKILL)
+                }
+            }
+        }
         let killer = Process()
         killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
         killer.arguments = ["-f", "kestrel-proxy client \(socksPort) \(httpPort)"]
-        killer.standardOutput = Pipe()
-        killer.standardError = Pipe()
+        killer.standardOutput = FileHandle.nullDevice
+        killer.standardError = FileHandle.nullDevice
         try? killer.run()
         killer.waitUntilExit()
+        try? FileManager.default.removeItem(atPath: pidPath)
+        try? FileManager.default.removeItem(atPath: statsPath)
     }
 
-    private func detectActiveNetworkService() {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
-        proc.arguments = ["-listallnetworkservices"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        try? proc.run()
-        proc.waitUntilExit()
-        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let lines = out.split(separator: "\n").map { String($0) }
-        if lines.contains("Wi-Fi") {
-            activeNetService = "Wi-Fi"
-        } else if let first = lines.first(where: { !$0.hasPrefix("An asterisk") && !$0.hasPrefix("*") }) {
-            activeNetService = first
-        }
-    }
-
-    private func runNetSetup(_ args: [String]) {
+    private nonisolated static func runNetSetupSync(_ args: [String]) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
         p.arguments = args
-        p.standardOutput = Pipe()
-        p.standardError = Pipe()
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
         try? p.run()
         p.waitUntilExit()
     }
 
-    private func applyMacSystemProxy(enable: Bool) {
-        let svc = activeNetService
-        if enable {
-            runNetSetup(["-setwebproxy", svc, "127.0.0.1", "\(httpPort)"])
-            runNetSetup(["-setsecurewebproxy", svc, "127.0.0.1", "\(httpPort)"])
-            runNetSetup(["-setsocksfirewallproxy", svc, "127.0.0.1", "\(socksPort)"])
-            runNetSetup(["-setproxybypassdomains", svc, "localhost", "127.0.0.1", "::1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "169.254.0.0/16", "*.local"])
-            runNetSetup(["-setwebproxystate", svc, "on"])
-            runNetSetup(["-setsecurewebproxystate", svc, "on"])
-            runNetSetup(["-setsocksfirewallproxystate", svc, "on"])
+    private nonisolated static func proxyOutputMatchesVerge(_ out: String) -> Bool {
+        guard out.contains("Enabled: Yes"), out.contains("Server: 127.0.0.1") else { return false }
+        for line in out.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("Port:") {
+                let pStr = trimmed.replacingOccurrences(of: "Port:", with: "").trimmingCharacters(in: .whitespaces)
+                if let p = Int(pStr), vergePortRange.contains(p) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Scans EVERY enabled macOS network service and disables HTTP/HTTPS/SOCKS proxy on any service
+    /// pointing to Verge's local port range (127.0.0.1:10808..10899) or present in extraServices.
+    private nonisolated static func disableAllVergeSystemProxiesSync(extraServices: [String]) {
+        let svcOut = shellOut("/usr/sbin/networksetup", ["-listallnetworkservices"])
+        let allServices = svcOut.split(separator: "\n")
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("An asterisk") && !$0.hasPrefix("*") }
+        let extraSet = Set(extraServices.filter { !$0.isEmpty })
+
+        var cleaned = Set<String>()
+        for svc in allServices {
+            let web = shellOut("/usr/sbin/networksetup", ["-getwebproxy", svc])
+            let sec = shellOut("/usr/sbin/networksetup", ["-getsecurewebproxy", svc])
+            let socks = shellOut("/usr/sbin/networksetup", ["-getsocksfirewallproxy", svc])
+            let needsClean = extraSet.contains(svc) ||
+                             proxyOutputMatchesVerge(web) ||
+                             proxyOutputMatchesVerge(sec) ||
+                             proxyOutputMatchesVerge(socks)
+            if needsClean {
+                applyMacSystemProxySync(services: [svc], enable: false, httpPort: 0, socksPort: 0)
+                cleaned.insert(svc)
+            }
+        }
+        for svc in extraSet where !cleaned.contains(svc) {
+            applyMacSystemProxySync(services: [svc], enable: false, httpPort: 0, socksPort: 0)
+        }
+    }
+
+    /// Post-disconnect safety check: confirms system proxies are OFF and direct DNS resolution works.
+    private nonisolated static func verifyNetworkRestoredSync(services: [String]) {
+        for svc in services where !svc.isEmpty {
+            let web = shellOut("/usr/sbin/networksetup", ["-getwebproxy", svc])
+            let sec = shellOut("/usr/sbin/networksetup", ["-getsecurewebproxy", svc])
+            let socks = shellOut("/usr/sbin/networksetup", ["-getsocksfirewallproxy", svc])
+            if proxyOutputMatchesVerge(web) || proxyOutputMatchesVerge(sec) || proxyOutputMatchesVerge(socks) {
+                applyMacSystemProxySync(services: [svc], enable: false, httpPort: 0, socksPort: 0)
+            }
+        }
+        _ = shellOut("/usr/bin/dscacheutil", ["-flushcache"])
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_STREAM
+        var res: UnsafeMutablePointer<addrinfo>?
+        if getaddrinfo("apple.com", "443", &hints, &res) == 0, res != nil {
+            freeaddrinfo(res)
         } else {
-            runNetSetup(["-setwebproxystate", svc, "off"])
-            runNetSetup(["-setsecurewebproxystate", svc, "off"])
-            runNetSetup(["-setsocksfirewallproxystate", svc, "off"])
+            _ = shellOut("/usr/bin/dscacheutil", ["-flushcache"])
+        }
+    }
+
+    private nonisolated static func applyMacSystemProxySync(services: [String], enable: Bool, httpPort: Int, socksPort: Int) {
+        for svc in services where !svc.isEmpty {
+            if enable {
+                runNetSetupSync(["-setwebproxy", svc, "127.0.0.1", "\(httpPort)"])
+                runNetSetupSync(["-setsecurewebproxy", svc, "127.0.0.1", "\(httpPort)"])
+                runNetSetupSync(["-setsocksfirewallproxy", svc, "127.0.0.1", "\(socksPort)"])
+                runNetSetupSync(["-setproxybypassdomains", svc, "localhost", "127.0.0.1", "127.0.0.0/8", "::1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "169.254.0.0/16", "*.local", "<local>"])
+                runNetSetupSync(["-setwebproxystate", svc, "on"])
+                runNetSetupSync(["-setsecurewebproxystate", svc, "on"])
+                runNetSetupSync(["-setsocksfirewallproxystate", svc, "on"])
+            } else {
+                runNetSetupSync(["-setwebproxystate", svc, "off"])
+                runNetSetupSync(["-setsecurewebproxystate", svc, "off"])
+                runNetSetupSync(["-setsocksfirewallproxystate", svc, "off"])
+            }
         }
     }
 
@@ -1738,8 +2339,8 @@ final class KestrelEngine: ObservableObject {
                     self.elapsedSeconds += 1
                     let up = Int.random(in: 19...35)
                     let down = Int.random(in: 255...335)
-                    self.uploadVal = up; self.uploadUnit = "MB/S"
-                    self.downloadVal = down; self.downloadUnit = "MB/S"
+                    self.uploadVal = up; self.uploadIsMB = true
+                    self.downloadVal = down; self.downloadIsMB = true
                     self.downHistory.removeFirst(); self.downHistory.append(Double(down) / 360.0)
                     self.upHistory.removeFirst(); self.upHistory.append(Double(up) / 60.0)
                     if self.elapsedSeconds % 4 == 0 {
@@ -1756,6 +2357,14 @@ final class KestrelEngine: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.state == .connected else { return }
+
+                // Watchdog: if kestrel-proxy died unexpectedly, cleanly restore system proxy & notify user
+                if let p = self.proxyProc, !p.isRunning {
+                    self.showToast(self.l10n.toastDaemonLost, kind: .warning, duration: 4.5)
+                    self.disconnect()
+                    return
+                }
+
                 self.elapsedSeconds += 1
                 var dTx: UInt64 = 0
                 var dRx: UInt64 = 0
@@ -1769,16 +2378,29 @@ final class KestrelEngine: ObservableObject {
                     self.vpnConnsCount = st.vpn
                     self.directConnsCount = st.direct
                     self.activeConnsCount = st.active ?? 0
+                    self.tunnelPoolReady = st.pool_ready ?? 0
                     if let sni = st.active_sni, !sni.isEmpty {
                         self.activeTunnelSni = sni
                     }
+                    if self.customProxyEnabled && self.hasValidCustomProxy,
+                       let cpFail = st.custom_proxy_fail,
+                       cpFail >= self.lastCustomProxyFailNotified + 2 {
+                        self.lastCustomProxyFailNotified = cpFail
+                        self.showToast(
+                            self.l10n.toastCustomProxyFail,
+                            kind: .warning,
+                            duration: 7.0,
+                            actionTitle: self.l10n.toastDisableProxyBtn,
+                            actionId: "disable_custom_proxy"
+                        )
+                    }
                 }
 
-                let (uVal, uUnit) = Self.formatRate(dTx)
-                let (dVal, dUnit) = Self.formatRate(dRx)
+                let (uVal, uIsMB) = Self.formatRate(dTx)
+                let (dVal, dIsMB) = Self.formatRate(dRx)
                 withAnimation(.easeOut(duration: 0.28)) {
-                    self.uploadVal = uVal; self.uploadUnit = uUnit
-                    self.downloadVal = dVal; self.downloadUnit = dUnit
+                    self.uploadVal = uVal; self.uploadIsMB = uIsMB
+                    self.downloadVal = dVal; self.downloadIsMB = dIsMB
                     self.upHistory.removeFirst()
                     self.upHistory.append(min(0.95, max(0.08, Double(dTx) / 1_500_000.0)))
                     self.downHistory.removeFirst()
@@ -1788,10 +2410,10 @@ final class KestrelEngine: ObservableObject {
         }
     }
 
-    private static func formatRate(_ bytesPerSec: UInt64) -> (Int, String) {
+    private static func formatRate(_ bytesPerSec: UInt64) -> (Int, Bool) {
         if bytesPerSec >= 1_048_576 {
-            return (Int(bytesPerSec / 1_048_576), "MB/S")
+            return (Int(bytesPerSec / 1_048_576), true)
         }
-        return (Int(bytesPerSec / 1024), "KB/S")
+        return (Int(bytesPerSec / 1024), false)
     }
 }

@@ -18,22 +18,31 @@ host: sabled kestrel-proxy
 sabled: $(SRCS_SABLED) $(HDRS_CORE)
 	$(CC) $(CFLAGS) -Isrc -o $@ $(SRCS_SABLED) $(LDFLAGS)
 
-kestrel-proxy: $(SRCS_KESTREL) $(HDRS_CORE)
+kestrel-proxy: src/kestrel_clients.h $(SRCS_KESTREL) $(HDRS_CORE)
 	$(CC) $(CFLAGS) -pthread -Isrc -o $@ $(SRCS_KESTREL) $(LDFLAGS)
+
+verge-tun-daemon: src/verge_tun_daemon.c
+	$(CC) $(CFLAGS) -o $@ src/verge_tun_daemon.c $(LDFLAGS)
 
 test: $(SRCS_TEST) $(HDRS_CORE)
 	$(CC) -std=c99 -Wall -Wextra -Werror -O2 -Isrc -o test_sable $(SRCS_TEST)
 	./test_sable
+	$(CC) -std=c99 -Wall -Wextra -Werror -O2 -pthread -Isrc -o test_kestrel tests/test_kestrel.c $(SRCS_CORE)
+	./test_kestrel
+	rm -f test_kestrel
 
 test-san: $(SRCS_TEST) $(SRCS_KESTREL)
 	$(CC) -std=c99 -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer \
 		-fsanitize=address,undefined -Isrc -o test_sable_san $(SRCS_TEST)
 	./test_sable_san
+	$(CC) -std=c99 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -pthread -Isrc -o test_kestrel_san tests/test_kestrel.c $(SRCS_CORE)
+	./test_kestrel_san
+	rm -f test_kestrel_san
 	$(CC) -std=c99 -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer \
 		-fsanitize=address,undefined -pthread -Isrc -o kestrel-proxy-san $(SRCS_KESTREL)
 	./kestrel-proxy-san keygen >/dev/null
 	rm -f test_sable_san kestrel-proxy-san
-	rm -rf test_sable_san.dSYM kestrel-proxy-san.dSYM
+	rm -rf test_sable_san.dSYM test_kestrel_san.dSYM kestrel-proxy-san.dSYM
 
 ubuntu-x86_64: $(SRCS_SABLED)
 	$(CC) -std=c99 -Wall -Wextra -Werror -O3 -flto \

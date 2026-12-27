@@ -5,11 +5,20 @@ public enum VergeSharedConstants {
     public static let defaultMainBundleID = "io.verge.kestrel"
     public static let packetTunnelExtensionSuffix = ".packet-tunnel"
     public static let defaultSocksPort = 10808
-    public static let defaultHttpPort = 10809
+    public static let defaultHttpPort = 0 // iOS PacketTunnel only needs SOCKS5 for hev-socks5-tunnel
     public static let defaultMTU = 1420
     public static let defaultServerHost = "YOUR_SERVER_IP"
     public static let defaultServerPort = 443
     public static let defaultSNI = "dl.google.com"
+
+    public static let whitelistSniPresets: [String] = [
+        "max.ru",
+        "vk.com",
+        "yandex.ru",
+        "miranda-media.ru",
+        "ozon.ru",
+        "gosuslugi.ru"
+    ]
 
     /// Resolves an accessible App Group UserDefaults (works cleanly even if a sideloaded certificate rewrites or omits App Groups).
     public static func sharedDefaults() -> UserDefaults {
@@ -73,7 +82,7 @@ public struct VergeTunnelConfig: Codable, Equatable, Sendable {
     public var httpPort: Int
     public var mtu: Int
     public var networkMode: String // "auto" | "wifi" | "mobile"
-    public var mobileWhitelistSni: String
+    public var mobileWhitelistSni: String // "" = Auto cascade
 
     public init(
         serverHost: String = VergeSharedConstants.defaultServerHost,
@@ -95,7 +104,7 @@ public struct VergeTunnelConfig: Codable, Equatable, Sendable {
         httpPort: Int = VergeSharedConstants.defaultHttpPort,
         mtu: Int = VergeSharedConstants.defaultMTU,
         networkMode: String = "auto",
-        mobileWhitelistSni: String = "max.ru"
+        mobileWhitelistSni: String = ""
     ) {
         self.serverHost = serverHost
         self.serverPort = serverPort
@@ -117,6 +126,30 @@ public struct VergeTunnelConfig: Codable, Equatable, Sendable {
         self.mtu = mtu
         self.networkMode = networkMode
         self.mobileWhitelistSni = mobileWhitelistSni
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        serverHost = try c.decodeIfPresent(String.self, forKey: .serverHost) ?? VergeSharedConstants.defaultServerHost
+        serverPort = try c.decodeIfPresent(Int.self, forKey: .serverPort) ?? VergeSharedConstants.defaultServerPort
+        sni = try c.decodeIfPresent(String.self, forKey: .sni) ?? VergeSharedConstants.defaultSNI
+        psk = try c.decode(String.self, forKey: .psk)
+        srvPub = try c.decode(String.self, forKey: .srvPub)
+        cliPriv = try c.decode(String.self, forKey: .cliPriv)
+        splitRu = try c.decodeIfPresent(Bool.self, forKey: .splitRu) ?? true
+        adBlock = try c.decodeIfPresent(Bool.self, forKey: .adBlock) ?? true
+        cleanDns = try c.decodeIfPresent(Bool.self, forKey: .cleanDns) ?? true
+        customProxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .customProxyEnabled) ?? false
+        customProxyMode = try c.decodeIfPresent(String.self, forKey: .customProxyMode) ?? "ai"
+        customProxyHost = try c.decodeIfPresent(String.self, forKey: .customProxyHost) ?? ""
+        customProxyPort = try c.decodeIfPresent(Int.self, forKey: .customProxyPort) ?? 0
+        customProxyUser = try c.decodeIfPresent(String.self, forKey: .customProxyUser) ?? ""
+        customProxyPass = try c.decodeIfPresent(String.self, forKey: .customProxyPass) ?? ""
+        socksPort = try c.decodeIfPresent(Int.self, forKey: .socksPort) ?? VergeSharedConstants.defaultSocksPort
+        httpPort = try c.decodeIfPresent(Int.self, forKey: .httpPort) ?? VergeSharedConstants.defaultHttpPort
+        mtu = try c.decodeIfPresent(Int.self, forKey: .mtu) ?? VergeSharedConstants.defaultMTU
+        networkMode = try c.decodeIfPresent(String.self, forKey: .networkMode) ?? "auto"
+        mobileWhitelistSni = try c.decodeIfPresent(String.self, forKey: .mobileWhitelistSni) ?? ""
     }
 
     /// Serializes into NETunnelProviderProtocol.providerConfiguration dictionary (requires ZERO App Groups!).
@@ -180,7 +213,7 @@ public struct VergeTunnelConfig: Codable, Equatable, Sendable {
             httpPort: (dict["httpPort"] as? Int) ?? VergeSharedConstants.defaultHttpPort,
             mtu: (dict["mtu"] as? Int) ?? VergeSharedConstants.defaultMTU,
             networkMode: (dict["networkMode"] as? String) ?? "auto",
-            mobileWhitelistSni: (dict["mobileWhitelistSni"] as? String) ?? "max.ru"
+            mobileWhitelistSni: (dict["mobileWhitelistSni"] as? String) ?? ""
         )
     }
 }
@@ -244,6 +277,9 @@ public struct TunnelIPCStatsResponse: Codable, Sendable {
     public var mobileBypassActive: Bool
     public var activeSni: String
     public var detectedNetwork: String // "wifi" | "cellular" | "other"
+    public var poolReady: Int32
+    public var dnsMode: String // "mapdns"
+    public var customProxyFail: UInt64
 
     public init(
         txBytes: UInt64 = 0,
@@ -255,9 +291,12 @@ public struct TunnelIPCStatsResponse: Codable, Sendable {
         connectedSince: Double = 0,
         bindInterface: String = "",
         memoryFootprintBytes: UInt64 = 0,
-        mobileBypassActive: Bool = false,
+        mobileBypassActive: Bool = true,
         activeSni: String = "",
-        detectedNetwork: String = "wifi"
+        detectedNetwork: String = "wifi",
+        poolReady: Int32 = 0,
+        dnsMode: String = "mapdns",
+        customProxyFail: UInt64 = 0
     ) {
         self.txBytes = txBytes
         self.rxBytes = rxBytes
@@ -271,6 +310,28 @@ public struct TunnelIPCStatsResponse: Codable, Sendable {
         self.mobileBypassActive = mobileBypassActive
         self.activeSni = activeSni
         self.detectedNetwork = detectedNetwork
+        self.poolReady = poolReady
+        self.dnsMode = dnsMode
+        self.customProxyFail = customProxyFail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        txBytes = try c.decodeIfPresent(UInt64.self, forKey: .txBytes) ?? 0
+        rxBytes = try c.decodeIfPresent(UInt64.self, forKey: .rxBytes) ?? 0
+        vpnConns = try c.decodeIfPresent(UInt64.self, forKey: .vpnConns) ?? 0
+        directConns = try c.decodeIfPresent(UInt64.self, forKey: .directConns) ?? 0
+        blockedAds = try c.decodeIfPresent(UInt64.self, forKey: .blockedAds) ?? 0
+        activeConns = try c.decodeIfPresent(Int32.self, forKey: .activeConns) ?? 0
+        connectedSince = try c.decodeIfPresent(Double.self, forKey: .connectedSince) ?? 0
+        bindInterface = try c.decodeIfPresent(String.self, forKey: .bindInterface) ?? ""
+        memoryFootprintBytes = try c.decodeIfPresent(UInt64.self, forKey: .memoryFootprintBytes) ?? 0
+        mobileBypassActive = try c.decodeIfPresent(Bool.self, forKey: .mobileBypassActive) ?? true
+        activeSni = try c.decodeIfPresent(String.self, forKey: .activeSni) ?? ""
+        detectedNetwork = try c.decodeIfPresent(String.self, forKey: .detectedNetwork) ?? "wifi"
+        poolReady = try c.decodeIfPresent(Int32.self, forKey: .poolReady) ?? 0
+        dnsMode = try c.decodeIfPresent(String.self, forKey: .dnsMode) ?? "mapdns"
+        customProxyFail = try c.decodeIfPresent(UInt64.self, forKey: .customProxyFail) ?? 0
     }
 }
 
@@ -285,8 +346,51 @@ public struct VergeWidgetSnapshot: Codable, Equatable, Sendable {
     public var connectedSince: Double
     public var customProxyActive: Bool
     public var blockedAds: UInt64
+    public var mobileBypassActive: Bool
+    public var activeSni: String
 
     public static let storageKey = "verge_widget_snapshot_v1"
+
+    public init(
+        isConnected: Bool,
+        serverCountry: String,
+        serverCity: String,
+        pingMs: Int,
+        themeRaw: String,
+        langRaw: String,
+        connectedSince: Double,
+        customProxyActive: Bool,
+        blockedAds: UInt64,
+        mobileBypassActive: Bool = false,
+        activeSni: String = ""
+    ) {
+        self.isConnected = isConnected
+        self.serverCountry = serverCountry
+        self.serverCity = serverCity
+        self.pingMs = pingMs
+        self.themeRaw = themeRaw
+        self.langRaw = langRaw
+        self.connectedSince = connectedSince
+        self.customProxyActive = customProxyActive
+        self.blockedAds = blockedAds
+        self.mobileBypassActive = mobileBypassActive
+        self.activeSni = activeSni
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isConnected = try c.decodeIfPresent(Bool.self, forKey: .isConnected) ?? false
+        serverCountry = try c.decodeIfPresent(String.self, forKey: .serverCountry) ?? "США"
+        serverCity = try c.decodeIfPresent(String.self, forKey: .serverCity) ?? "Нью-Йорк"
+        pingMs = try c.decodeIfPresent(Int.self, forKey: .pingMs) ?? 144
+        themeRaw = try c.decodeIfPresent(String.self, forKey: .themeRaw) ?? "emerald"
+        langRaw = try c.decodeIfPresent(String.self, forKey: .langRaw) ?? "RU"
+        connectedSince = try c.decodeIfPresent(Double.self, forKey: .connectedSince) ?? 0
+        customProxyActive = try c.decodeIfPresent(Bool.self, forKey: .customProxyActive) ?? false
+        blockedAds = try c.decodeIfPresent(UInt64.self, forKey: .blockedAds) ?? 0
+        mobileBypassActive = try c.decodeIfPresent(Bool.self, forKey: .mobileBypassActive) ?? false
+        activeSni = try c.decodeIfPresent(String.self, forKey: .activeSni) ?? ""
+    }
 
     public static func load() -> VergeWidgetSnapshot {
         let ud = VergeSharedConstants.sharedDefaults()
@@ -303,7 +407,9 @@ public struct VergeWidgetSnapshot: Codable, Equatable, Sendable {
             langRaw: "RU",
             connectedSince: 0,
             customProxyActive: false,
-            blockedAds: 0
+            blockedAds: 0,
+            mobileBypassActive: false,
+            activeSni: ""
         )
     }
 
