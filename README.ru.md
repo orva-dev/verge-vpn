@@ -37,13 +37,12 @@ Xcode и ручная компиляция не нужны - скачайте г
 
 1. **Установите Verge на любой Ubuntu 22.04 / 24.04 VPS (открыт порт TCP 443):**
    ```bash
-   git clone --branch v1.4.0 https://github.com/orva-dev/verge-vpn.git && cd verge-vpn && sudo ./server/deploy.sh
+   git clone --branch v2.0 https://github.com/orva-dev/verge-vpn.git && cd verge-vpn && sudo ./server/deploy.sh
    ```
    Скрипт сам соберёт `kestrel-proxy`, сгенерирует X25519-ключи + PSK, включит TCP BBR, запустит сервис и выдаст готовую однострочную ссылку **`verge://...`**.
-2. **Установите Verge на Mac:** скачайте **`Verge-v1.4.0-macOS-arm64.dmg`** в разделе [Releases](https://github.com/orva-dev/verge-vpn/releases), перетащите **Verge** в **Applications** и вставьте ссылку **`verge://...`** на экране приветствия.
+2. **Установите Verge на Mac:** скачайте **`Verge-2.0-macOS-arm64.dmg`** в разделе [Releases](https://github.com/orva-dev/verge-vpn/releases), перетащите **Verge** в **Applications** и вставьте ссылку **`verge://...`** на экране приветствия.
 3. **Подробный гайд:** [Свой сервер Verge за 3 минуты (`docs/SELF_HOSTING.ru.md`)](docs/SELF_HOSTING.ru.md) - включая настройку настоящего Decoy-сайта на Nginx и подключение резидентского SOCKS5 для ИИ.
 
-> Хотите сначала просто посмотреть интерфейс без VPS? Скачайте **`Verge-Promo-v1.4.0-macOS-arm64.dmg`** из Releases и введите демо-ключ `VRG-DEMO-2026-KEY1`.
 
 ---
 
@@ -132,7 +131,7 @@ open "dist/Verge-Promo-v1.4.0-macOS-arm64.dmg"
 ```bash
 ./scripts/fetch_hev_tunnel.sh   # опционально: включает режим «Все приложения (TUN)»
 ./macos/build_apps.sh --open-live
-./macos/create_dmg.sh "build/Verge.app" "dist/Verge-v1.4.0-macOS-arm64.dmg" "Verge" "v1.4" ru
+./macos/create_dmg.sh "build/Verge.app" "dist/Verge-2.0-macOS-arm64.dmg" "Verge" "v1.4" ru
 ```
 
 <details>

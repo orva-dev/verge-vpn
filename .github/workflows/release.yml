@@ -71,8 +71,8 @@ jobs:
             fi
           }
           if [ -d "build/Verge.app" ]; then
-            ./macos/create_dmg.sh "build/Verge.app" "dist/Verge-macOS-arm64.dmg" "Verge" "${TAG}"
-            notarize_dmg "dist/Verge-macOS-arm64.dmg"
+            ./macos/create_dmg.sh "build/Verge.app" "dist/Verge-${TAG#v}-macOS-arm64.dmg" "Verge" "${TAG}"
+            notarize_dmg "dist/Verge-${TAG#v}-macOS-arm64.dmg"
           fi
           ls -lh dist/
 

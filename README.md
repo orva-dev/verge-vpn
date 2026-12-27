@@ -37,13 +37,12 @@ No Xcode or client compilation needed - download the pre-built macOS `.dmg` and 
 
 1. **Deploy on any Ubuntu 22.04 / 24.04 VPS (TCP 443 open):**
    ```bash
-   git clone --branch v1.4.0 https://github.com/orva-dev/verge-vpn.git && cd verge-vpn && sudo ./server/deploy.sh
+   git clone --branch v2.0 https://github.com/orva-dev/verge-vpn.git && cd verge-vpn && sudo ./server/deploy.sh
    ```
    The script compiles `kestrel-proxy`, generates fresh X25519 + PSK keys, enables BBR, starts the systemd service, and prints a ready-to-paste **`verge://...`** access link.
-2. **Install Verge on macOS:** download **`Verge-v1.4.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases), drag **Verge** into **Applications**, and paste your **`verge://...`** link on the welcome screen.
+2. **Install Verge on macOS:** download **`Verge-2.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases), drag **Verge** into **Applications**, and paste your **`verge://...`** link on the welcome screen.
 3. **Read the full guide:** [Self-Hosting Guide (`docs/SELF_HOSTING.md`)](docs/SELF_HOSTING.md) - includes Nginx HTTPS decoy setup and optional residential SOCKS5 chaining for AI services.
 
-> Want to preview the macOS UI first without a VPS? Grab **`Verge-Promo-v1.4.0-macOS-arm64.dmg`** from Releases and use demo key `VRG-DEMO-2026-KEY1`.
 
 ---
 
@@ -132,7 +131,7 @@ Or build the full open-source self-host client (`Verge.app` with `kestrel-proxy`
 ```bash
 ./scripts/fetch_hev_tunnel.sh   # optional: enables All-Apps L3 TUN mode
 ./macos/build_apps.sh --open-live
-./macos/create_dmg.sh "build/Verge.app" "dist/Verge-v1.4.0-macOS-arm64.dmg" "Verge" "v1.4"
+./macos/create_dmg.sh "build/Verge.app" "dist/Verge-2.0-macOS-arm64.dmg" "Verge" "v1.4"
 ```
 
 <details>
