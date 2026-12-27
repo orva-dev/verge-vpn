@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "sable_crypto.h"
 #include "sable_proto.h"
 #include "sable_cfg.h"
