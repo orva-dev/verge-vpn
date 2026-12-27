@@ -30,6 +30,15 @@ static void handle_signal(int sig) {
     else g_stop = 1;
 }
 
+/* TUN writes are packet-oriented. Retry interruptions only. A short
+ * write or a full queue drops this packet, never send a partial tail. */
+static void deliver_packet(int fd, const void *packet, size_t length) {
+    ssize_t written;
+    do {
+        written = write(fd, packet, length);
+    } while (written < 0 && errno == EINTR && !g_stop);
+}
+
 static int resolve_ipv4(const char *host, uint16_t port, struct sockaddr_in *out) {
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
@@ -366,7 +375,7 @@ static int run_client(const sable_cfg_t *cfg) {
                                                            &ftype, &ip_off, &ip_len) == 0) {
                         last_rx_ms = now;
                         if (ftype == SABLE_FTYPE_DATA && ip_len > 0) {
-                            (void)write(tun_fd, pkt_buf + ip_off, ip_len);
+                            deliver_packet(tun_fd, pkt_buf + ip_off, ip_len);
                         }
                     }
                 }
@@ -429,7 +438,7 @@ static int run_client(const sable_cfg_t *cfg) {
                                                                &ftype, &ip_off, &ip_len) == 0) {
                             last_rx_ms = now;
                             if (ftype == SABLE_FTYPE_DATA && ip_len > 0) {
-                                (void)write(tun_fd, pkt_buf + ip_off, ip_len);
+                                deliver_packet(tun_fd, pkt_buf + ip_off, ip_len);
                             }
                         }
                     }
@@ -724,7 +733,7 @@ static int run_server(const sable_cfg_t *cfg) {
                                 peers[i].has_udp_ep = 1;
                                 peers[i].use_tcp = 0;
                                 if (ftype == SABLE_FTYPE_DATA && ip_len > 0) {
-                                    (void)write(tun_fd, pkt_buf + ip_off, ip_len);
+                                    deliver_packet(tun_fd, pkt_buf + ip_off, ip_len);
                                 }
                                 handled = 1;
                             }
@@ -860,7 +869,7 @@ static int run_server(const sable_cfg_t *cfg) {
                                 if (sable_decrypt_frame_inplace(&sp->sess, pkt_buf, rec_len, now,
                                                                 &ftype, &ip_off, &ip_len) == 0) {
                                     if (ftype == SABLE_FTYPE_DATA && ip_len > 0) {
-                                        (void)write(tun_fd, pkt_buf + ip_off, ip_len);
+                                        deliver_packet(tun_fd, pkt_buf + ip_off, ip_len);
                                     }
                                 } else {
                                     /* Check for seamless in-band rekey INIT */
