@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  core-linux:
+    name: Core C99 (Linux + ASan/UBSan + Shell Lint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build sabled, kestrel-proxy, and test_sable (-Werror)
+        run: |
+          make -C core host
+          make -C core test
+
+      - name: Run AddressSanitizer & UndefinedBehaviorSanitizer
+        run: make -C core test-san
+
+      - name: Verify shell script syntax
+        run: |
+          bash -n server/deploy.sh
+          bash -n macos/build_apps.sh
+          bash -n macos/create_dmg.sh
+          bash -n macos/Resources/verge_tun_helper.sh
+          bash -n scripts/fetch_hev_tunnel.sh
+          bash -n ios-app/scripts/build_xcframework.sh
+          bash -n ios-app/scripts/build_ipa.sh
+          bash -n ios-app/scripts/sign_ipa.sh
+          sh -n openwrt/setup-routing.sh
+
+  core-and-macos:
+    name: Core C99 + macOS SwiftUI Build (arm64)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build & test C99 core with ASan/UBSan
+        run: |
+          make -C core kestrel-proxy
+          make -C core test
+          make -C core test-san
+
+      - name: Build Verge Promo.app (SwiftUI zero-error check)
+        run: |
+          chmod +x macos/build_apps.sh
+          ./macos/build_apps.sh --promo-only
+          ls -lh "build/Verge Promo.app/Contents/MacOS/Verge Promo"
+
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
