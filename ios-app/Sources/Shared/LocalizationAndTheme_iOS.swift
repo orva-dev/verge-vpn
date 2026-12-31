@@ -541,4 +541,24 @@ public struct L10n: Sendable {
     public var toastConfigImported: String { t("Конфигурация verge:// импортирована", "verge:// configuration imported") }
     public var toastCustomProxyFail: String { t("Свой прокси не отвечает. Отключите его", "Custom proxy unreachable. Disable it") }
     public var toastDisableProxyBtn: String { t("Отключить", "Disable") }
+
+    // QR Scanner & Android TV Pairing
+    public var tvCardTitle: String          { t("Android TV", "Android TV") }
+    public var tvCardDesc: String           { t("Отправьте ключ на телевизор по QR-коду в одной сети Wi-Fi", "Send your key to a TV via QR code on the same Wi-Fi") }
+    public var tvScanBtn: String            { t("Сканировать QR", "Scan QR Code") }
+    public var qrTitle: String              { t("Сканировать QR", "Scan QR Code") }
+    public var qrHint: String               { t("Наведите камеру на QR-код с экрана Android TV или ключ verge://", "Point camera at the Android TV QR code or a verge:// key") }
+    public var qrPermissionTitle: String    { t("Нужен доступ к камере", "Camera Access Needed") }
+    public var qrPermissionDesc: String     { t("Разрешите доступ к камере в Настройках iOS, чтобы сканировать QR-коды", "Allow camera access in iOS Settings to scan QR codes") }
+    public var qrOpenSettingsBtn: String    { t("Открыть Настройки", "Open Settings") }
+    public var qrConfirmTVTitle: String     { t("Передать ключ на ТВ?", "Send Key to TV?") }
+    public var qrConfirmTVSend: String      { t("Передать ключ", "Send Key") }
+    public var qrConfirmTVCancel: String    { t("Отмена", "Cancel") }
+    public var qrSendingTV: String          { t("Передача ключа...", "Sending key...") }
+    public var qrSentTVSuccess: String      { t("Ключ передан на ТВ", "Key sent to TV") }
+    public var qrUnknownCode: String        { t("Это не QR-код Verge", "Not a Verge QR code") }
+    public var qrNoActiveKey: String        { t("Сначала активируйте ключ на телефоне", "Activate a key on your phone first") }
+    public var qrLocalOnlyError: String     { t("QR-код указывает не на локальную сеть", "QR code does not point to a local network") }
+    public var qrTVUnreachable: String      { t("Телевизор не отвечает. Проверьте, что оба устройства в одной сети Wi-Fi", "TV unreachable. Make sure both devices are on the same Wi-Fi") }
+    public var qrTVRejected: String         { t("Телевизор отклонил код. Обновите QR на экране ТВ", "TV rejected pairing. Refresh the QR on TV") }
 }

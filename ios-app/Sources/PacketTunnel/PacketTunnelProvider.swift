@@ -31,6 +31,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var currentMobileBypassActive: Bool = false
     private var lastPathSatisfied: Bool = true
     private var emptyPoolTicks: Int = 0
+    private var lastWatchdogRx: UInt64 = 0
+    private var lastWatchdogVPN: UInt64 = 0
 
     // Optional fallback bridge when utun fd cannot be extracted directly
     private var bridgeStopFlag = false
@@ -93,7 +95,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // Apply custom residential SOCKS5 chain + Unified Kestrel v6 Transport (always ON across 5G/LTE & Wi-Fi)
             self.applyCustomProxyRuntime(cfg: cfg)
             self.currentMobileBypassActive = true
-            kestrel_ios_set_mobile_bypass(1, self.mobileWhitelistSni)
+            // Auto mode already starts with the configured server. Avoid discarding its first handshake.
+            if !self.mobileWhitelistSni.isEmpty {
+                kestrel_ios_set_mobile_bypass(1, self.mobileWhitelistSni)
+            }
+            self.lastWatchdogRx = 0
+            self.lastWatchdogVPN = 0
 
             // 3. Configure unified iOS utun network settings (in-tunnel mapdns + IPv6 leak protection on ALL networks)
             let settings = self.buildNetworkSettings(cfg: cfg)
@@ -238,7 +245,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     kestrel_ios_set_bind_if(nic.iface)
                 }
                 self.emptyPoolTicks = 0
-                kestrel_ios_reset_pool()
                 self.reconcileMobileBypassStateLocked(forceFlush: true)
                 completionHandler?(Data("{\"ok\":true}".utf8))
             }
@@ -315,9 +321,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // reset DNS cache, unpin SNI, and rebind physical interface for rapid recovery.
         var st = kestrel_ios_stats_t()
         kestrel_ios_get_stats(&st)
-        if st.pool_ready == 0 {
+        let progress = st.rx_bytes > lastWatchdogRx || st.vpn_conns > lastWatchdogVPN
+        lastWatchdogRx = st.rx_bytes
+        lastWatchdogVPN = st.vpn_conns
+        if st.pool_ready == 0 && !progress {
             emptyPoolTicks += 1
-            if emptyPoolTicks >= 1 {
+            if emptyPoolTicks >= 2 {
                 emptyPoolTicks = 0
                 if !currentBindInterface.isEmpty {
                     kestrel_ios_set_bind_if(currentBindInterface)
@@ -483,7 +492,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
 
             let primaryIface = path.availableInterfaces.first { iface in
-                iface.type == .wifi || iface.type == .cellular || iface.type == .wiredEthernet
+                path.usesInterfaceType(iface.type) &&
+                    (iface.type == .wifi || iface.type == .cellular || iface.type == .wiredEthernet)
             }
             let nic = Self.detectPhysicalInterfaceAndIPv4()
             let preferred = primaryIface?.name ?? nic.iface

@@ -37,10 +37,10 @@ No Xcode or client compilation needed - download the pre-built macOS `.dmg` and 
 
 1. **Deploy on any Ubuntu 22.04 / 24.04 VPS (TCP 443 open):**
    ```bash
-   git clone --branch v2.0 https://github.com/orva-dev/verge-vpn.git && cd verge-vpn && sudo ./server/deploy.sh
+   git clone --branch v2.1.1 https://github.com/orva-dev/verge-vpn.git && cd verge-vpn && sudo ./server/deploy.sh
    ```
    The script compiles `kestrel-proxy`, generates fresh X25519 + PSK keys, enables BBR, starts the systemd service, and prints a ready-to-paste **`verge://...`** access link.
-2. **Install Verge on macOS:** download **`Verge-2.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases), drag **Verge** into **Applications**, and paste your **`verge://...`** link on the welcome screen.
+2. **Install Verge on macOS:** download **`Verge-2.1.1-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases), drag **Verge** into **Applications**, and paste your **`verge://...`** link on the welcome screen.
 3. **Read the full guide:** [Self-Hosting Guide (`docs/SELF_HOSTING.md`)](docs/SELF_HOSTING.md) - includes Nginx HTTPS decoy setup and optional residential SOCKS5 chaining for AI services.
 
 
@@ -131,7 +131,7 @@ Or build the full open-source self-host client (`Verge.app` with `kestrel-proxy`
 ```bash
 ./scripts/fetch_hev_tunnel.sh   # optional: enables All-Apps L3 TUN mode
 ./macos/build_apps.sh --open-live
-./macos/create_dmg.sh "build/Verge.app" "dist/Verge-2.0-macOS-arm64.dmg" "Verge" "v1.4"
+./macos/create_dmg.sh "build/Verge.app" "dist/Verge-2.1.1-macOS-arm64.dmg" "Verge" "v2.1.1"
 ```
 
 <details>
@@ -169,9 +169,11 @@ cp secrets/verge_live_keys.env.example secrets/verge_live_keys.env
 # Builds KestrelCore.xcframework (-DKESTREL_IOS_EMBEDDED) + HevTunnel.xcframework
 ./ios-app/scripts/build_xcframework.sh
 
-# Builds ready-to-sign Verge-iOS.ipa and Verge-iOS-Simple.ipa (reads secrets/verge_live_keys.env)
-./ios-app/scripts/build_ipa.sh
+# Archives without credentials in ios-app/build/open
+./ios-app/scripts/build_ipa.sh --open
 ```
+
+Use matching profiles for each bundle. See [iOS signing requirements](docs/IOS_SIGNING.md).
 
 #### OpenWrt (`mips_24kc` big-endian)
 ```bash

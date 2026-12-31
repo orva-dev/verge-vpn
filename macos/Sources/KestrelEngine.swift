@@ -220,6 +220,61 @@ private final class PingMetricsCollector: NSObject, URLSessionTaskDelegate, @unc
     }
 }
 
+/// Count delivered chunks without iterating every byte or retaining the response.
+private final class DownloadMeter: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes: Int64 = 0
+    func value() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return bytes
+    }
+
+    private var stopped = false
+    func stop() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+    }
+
+    func start(_ session: URLSession, fallback: Bool = false) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped else { return }
+        let endpoint = fallback ? "https://mensura.cdn-apple.com/api/v1/gm/large"
+                                : "https://speed.cloudflare.com/__down?bytes=100000000"
+        var request = URLRequest(url: URL(string: endpoint)!)
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        if fallback { request.setValue("bytes=0-99999999", forHTTPHeaderField: "Range") }
+        session.dataTask(with: request).resume()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let code = (response as? HTTPURLResponse)?.statusCode
+        completionHandler(code == 200 || code == 206 ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        bytes += Int64(data.count)
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        // A large transfer can finish before the measurement window ends.
+        let fallback = task.originalRequest?.url?.host == "mensura.cdn-apple.com"
+        if error == nil && task.countOfBytesReceived > 0 {
+            start(session, fallback: fallback)
+        } else if !fallback && (error as? URLError)?.code != .cancelled {
+            start(session, fallback: true)
+        } else if !fallback, let http = task.response as? HTTPURLResponse, http.statusCode >= 400 {
+            start(session, fallback: true)
+        }
+    }
+}
+
 @MainActor
 final class KestrelEngine: ObservableObject {
     static let promoDemoKey = "VRG-DEMO-2026-KEY1"
@@ -348,7 +403,6 @@ final class KestrelEngine: ObservableObject {
     @Published var customProxyEnabled: Bool = false {
         didSet {
             UserDefaults.standard.set(customProxyEnabled, forKey: "verge_cproxy_enabled")
-            lastCustomProxyFailNotified = 0
             writeCustomProxyConfigFile()
             if isReadyForSideEffects { restartLiveProxyIfConnected() }
         }
@@ -394,11 +448,17 @@ final class KestrelEngine: ObservableObject {
     private var restartProxyTask: Task<Void, Never>?
     private var speedTask: Task<Void, Never>?
     private var proxyProc: Process?
+    private let engineUpdates = EngineUpdates.configured()
+    private var updateTask: Task<Void, Never>?
     private var proxyLogHandle: FileHandle?
     private var liveKeys: LiveCryptoConfig?
     private var lastTxBytes: UInt64 = 0
     private var lastRxBytes: UInt64 = 0
-    private var lastCustomProxyFailNotified: UInt64 = 0
+    private var health = TunnelHealth()
+    private var tunChangeTask: Task<Void, Never>?
+    private var retryAttempt = 0
+    private var boundInterface = ""
+    private var boundAddress: in_addr_t?
     private var activeNetService: String = "Wi-Fi"
     private var proxiedServices: Set<String> = []
     private let statsPath = "/tmp/verge_live_stats.json"
@@ -508,6 +568,14 @@ final class KestrelEngine: ObservableObject {
                 ServerNode(id: UUID(), countryRu: cRu, countryEn: cEn, cityRu: cityRu, cityEn: cityEn, ip: effIP, port: effPort, sni: effSni, code: code, pingMs: 144, bars: 4, atlanticPoint: atlPt, eurasiaPoint: eurPt)
             ]
             self.pingHistory = [144]
+            if let updates = engineUpdates {
+                updateTask = Task.detached(priority: .utility) {
+                    while !Task.isCancelled {
+                        try? await updates.refresh()
+                        try? await Task.sleep(for: .seconds(6 * 3600))
+                    }
+                }
+            }
             loadSavedCustomProxy()
             recoverOrphanedSystemProxyAsync()
             refreshTunServiceStatusAsync()
@@ -1144,10 +1212,11 @@ final class KestrelEngine: ObservableObject {
         }
     }
 
-    private func startConnect() {
+    private func startConnect(attempt: Int = 0) {
         connectTask?.cancel()
-        disconnectTask?.cancel()
         restartProxyTask?.cancel()
+        retryAttempt = attempt
+        let cleanup = disconnectTask
 
         if !isPromoBuild {
             let node = selectedNode
@@ -1188,6 +1257,15 @@ final class KestrelEngine: ObservableObject {
             }
         } else {
             connectTask = Task {
+                // Detached teardown cannot be cancelled while modifying system settings.
+                // Never hand its PID file, stats or ports to the next generation early.
+                await cleanup?.value
+                guard !Task.isCancelled else { return }
+                disconnectTask = nil
+                if attempt > 0 {
+                    try? await Task.sleep(for: .seconds(TunnelHealth.delay(attempt: attempt)))
+                    guard !Task.isCancelled else { return }
+                }
                 // Detect active network service & physical NIC off the main thread (zero UI freeze)
                 let netInfo = await Task.detached(priority: .userInitiated) {
                     Self.detectActiveNetworkServiceAndInterface()
@@ -1208,33 +1286,28 @@ final class KestrelEngine: ObservableObject {
                     let pair = await Task.detached(priority: .userInitiated) {
                         Self.allocateFreePortPair(startingAt: searchFrom, maxPort: 10899)
                     }.value
+                    guard !Task.isCancelled else { return }
                     guard let pair else { break }
                     self.activeSocksPort = pair.socks
                     self.activeHttpPort = pair.http
 
-                    if startLiveKestrelDaemon(physIface: netInfo.iface) {
-                        // Brief check for immediate fail-fast bind race
-                        try? await Task.sleep(nanoseconds: 140_000_000)
-                        if let p = self.proxyProc, p.isRunning {
-                            startedDaemon = true
-                            break
-                        }
+                    if await launchEngine(physIface: netInfo.iface, timeoutMs: 9000) {
+                        startedDaemon = true
+                        break
                     }
+                    guard !Task.isCancelled else { return }
+                    if proxyProc?.isRunning == true { break }
                     searchFrom = pair.http + 1
                 }
 
                 guard !Task.isCancelled else { return }
                 if !startedDaemon {
-                    showToast(l10n.toastPortBusy, kind: .warning)
-                    disconnect()
-                    return
-                }
-
-                // Honest tunnel readiness check: wait for real encrypted pool_ready > 0 BEFORE touching system proxy!
-                let tunnelReady = await waitForTunnelReady(timeoutMs: 9000)
-                guard !Task.isCancelled else { return }
-                if !tunnelReady {
-                    showToast(l10n.toastConnectFail, kind: .warning, duration: 4.5)
+                    if autoConnect || attempt < 2 {
+                        retryConnection()
+                        return
+                    }
+                    showToast(proxyProc == nil ? l10n.toastPortBusy : l10n.toastConnectFail,
+                              kind: .warning, duration: 4.5)
                     disconnect()
                     return
                 }
@@ -1270,7 +1343,7 @@ final class KestrelEngine: ObservableObject {
                         }
                     } else {
                         self.tunActive = false
-                        self.tunMode = false
+                        showToast(l10n.toastTunFallback, kind: .warning, duration: 4.5)
                     }
                 } else {
                     self.tunActive = false
@@ -1279,7 +1352,7 @@ final class KestrelEngine: ObservableObject {
                 if !usePureTun {
                     self.proxiedServices.insert(svc)
                     await Task.detached(priority: .userInitiated) {
-                        Self.applyMacSystemProxySync(services: [svc], enable: true, httpPort: hPort, socksPort: sPort)
+                        Self.applyMacSystemProxySync(services: [svc], httpPort: hPort, socksPort: sPort)
                     }.value
                     guard !Task.isCancelled else { return }
                     if !self.tunServiceInstalled {
@@ -1302,12 +1375,23 @@ final class KestrelEngine: ObservableObject {
         }
     }
 
+    private func retryConnection() {
+        let next = min(retryAttempt + 1, 5)
+        disconnect()
+        if next == 1 { showToast(l10n.toastRetry, kind: .warning) }
+        startConnect(attempt: next)
+    }
+
     private func applyLiveTunToggle() {
-        Task { [weak self] in
-            guard let self, self.state == .connected, !self.isPromoBuild else { return }
+        let previous = tunChangeTask
+        previous?.cancel()
+        tunChangeTask = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled, let self, self.state == .connected, !self.isPromoBuild else { return }
             let netInfo = await Task.detached(priority: .userInitiated) {
                 Self.detectActiveNetworkServiceAndInterface()
             }.value
+            guard !Task.isCancelled, self.state == .connected else { return }
             if !netInfo.service.isEmpty { self.activeNetService = netInfo.service }
             let svc = self.activeNetService
             let hPort = self.activeHttpPort
@@ -1315,7 +1399,7 @@ final class KestrelEngine: ObservableObject {
 
             if self.tunMode {
                 let ok = await self.startLiveTunHelper(physGateway: netInfo.gw)
-                guard self.state == .connected else { return }
+                guard !Task.isCancelled, self.state == .connected else { return }
                 self.tunActive = ok
                 if ok {
                     let servicesToClean = self.proxiedServices.isEmpty ? [svc] : Array(self.proxiedServices)
@@ -1330,11 +1414,11 @@ final class KestrelEngine: ObservableObject {
                 }
             } else {
                 await self.stopLiveTunHelperIfNeededAsync()
-                guard self.state == .connected else { return }
+                guard !Task.isCancelled, self.state == .connected else { return }
                 self.tunActive = false
                 self.proxiedServices.insert(svc)
                 await Task.detached(priority: .userInitiated) {
-                    Self.applyMacSystemProxySync(services: [svc], enable: true, httpPort: hPort, socksPort: sPort)
+                    Self.applyMacSystemProxySync(services: [svc], httpPort: hPort, socksPort: sPort)
                 }.value
             }
         }
@@ -1342,8 +1426,11 @@ final class KestrelEngine: ObservableObject {
 
     func disconnect() {
         stopSpeedTest()
-        connectTask?.cancel()
-        restartProxyTask?.cancel()
+        let pending = [connectTask, restartProxyTask, tunChangeTask].compactMap { $0 }
+        pending.forEach { $0.cancel() }
+        connectTask = nil
+        restartProxyTask = nil
+        tunChangeTask = nil
         timer?.invalidate()
         timer = nil
 
@@ -1351,7 +1438,7 @@ final class KestrelEngine: ObservableObject {
         tunActive = false
         activeTunnelSni = ""
         tunnelPoolReady = 0
-        lastCustomProxyFailNotified = 0
+        health = TunnelHealth()
         withAnimation(.spring(duration: 0.28, bounce: 0)) {
             state = .disconnected
             elapsedSeconds = 0
@@ -1363,8 +1450,6 @@ final class KestrelEngine: ObservableObject {
         if !isPromoBuild {
             let servicesToClean = proxiedServices.isEmpty ? [activeNetService] : Array(proxiedServices)
             proxiedServices.removeAll()
-            let hPort = activeHttpPort
-            let sPort = activeSocksPort
             let pidFile = kestrelPidPath
             let stFile = statsPath
             let existingProc = proxyProc
@@ -1372,26 +1457,28 @@ final class KestrelEngine: ObservableObject {
             try? proxyLogHandle?.close()
             proxyLogHandle = nil
 
-            disconnectTask?.cancel()
+            let previous = disconnectTask
             disconnectTask = Task.detached(priority: .userInitiated) {
+                await previous?.value
+                for task in pending { await task.value }
                 if wasTun || FileManager.default.fileExists(atPath: "/tmp/verge_tun.pid") ||
                    FileManager.default.fileExists(atPath: "/tmp/verge_tun_state.env") {
                     Self.stopTunViaDaemonSync()
                 }
                 Self.disableAllVergeSystemProxiesSync(extraServices: servicesToClean)
-                Self.terminateKestrelProcessSync(proc: existingProc, socksPort: sPort, httpPort: hPort, pidPath: pidFile, statsPath: stFile)
-                Self.verifyNetworkRestoredSync(services: servicesToClean)
+                Self.terminateKestrelProcessSync(proc: existingProc, pidPath: pidFile, statsPath: stFile)
             }
         }
     }
 
     func cleanupOnExit() {
+        updateTask?.cancel()
         autoPingTimer?.invalidate()
         autoPingTimer = nil
         toastTask?.cancel()
         connectTask?.cancel()
         restartProxyTask?.cancel()
-        disconnectTask?.cancel()
+        tunChangeTask?.cancel()
         stopSpeedTest()
         if !isPromoBuild {
             let servicesToClean = proxiedServices.isEmpty ? [activeNetService] : Array(proxiedServices)
@@ -1401,16 +1488,15 @@ final class KestrelEngine: ObservableObject {
                 Self.stopTunViaDaemonSync()
             }
             Self.disableAllVergeSystemProxiesSync(extraServices: servicesToClean)
-            Self.terminateKestrelProcessSync(proc: proxyProc, socksPort: activeSocksPort, httpPort: activeHttpPort,
+            Self.terminateKestrelProcessSync(proc: proxyProc,
                                              pidPath: kestrelPidPath, statsPath: statsPath)
-            Self.verifyNetworkRestoredSync(services: servicesToClean)
             proxyProc = nil
             try? proxyLogHandle?.close()
             proxyLogHandle = nil
         }
     }
 
-    // MARK: - Built-in Speed Test (Cloudflare + automatic Hetzner US fallback)
+    // MARK: - Built-in Speed Test (Cloudflare + Apple CDN fallback)
     func toggleSpeedTest() {
         if speedPhase.isRunning {
             stopSpeedTest()
@@ -1579,61 +1665,19 @@ final class KestrelEngine: ObservableObject {
         }
         guard !Task.isCancelled else { return }
 
-        // Phase 2: Honest Download (3 parallel streams for ~4.2s; auto-fallback to Hetzner US if CF rate-limits)
+        // Separate sessions prevent HTTP/2 from multiplexing every transfer onto one TCP window.
         withAnimation(.easeOut(duration: 0.2)) {
             self.speedPhase = .download
             self.speedGaugeMbps = 0
         }
-
-        final class ByteCounter: @unchecked Sendable {
-            private let lock = NSLock()
-            private var total: Int64 = 0
-            func add(_ n: Int64) { lock.lock(); total += n; lock.unlock() }
-            func value() -> Int64 { lock.lock(); let v = total; lock.unlock(); return v }
+        let downCounter = DownloadMeter()
+        let downloads = (0..<6).map { _ in makeSpeedSession(viaVerge: viaVerge, delegate: downCounter) }
+        func stopDownloads() {
+            downCounter.stop()
+            downloads.forEach { $0.invalidateAndCancel() }
         }
-
-        let downCounter = ByteCounter()
-        let downStart = CFAbsoluteTimeGetCurrent()
-        let cfDownURL = URL(string: "https://speed.cloudflare.com/__down?bytes=25000000")!
-        let fallbackDownURL = URL(string: "https://ash-speed.hetzner.com/100MB.bin")!
-
-        let workers: [Task<Void, Never>] = (0..<3).map { _ in
-            Task.detached(priority: .userInitiated) {
-                var req = URLRequest(url: cfDownURL)
-                req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-                req.setValue("https://speed.cloudflare.com/", forHTTPHeaderField: "Referer")
-
-                func stream(_ request: URLRequest) async -> Bool {
-                    do {
-                        let (bytes, resp) = try await session.bytes(for: request)
-                        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                            return false
-                        }
-                        var chunkCount: Int64 = 0
-                        for try await _ in bytes {
-                            if Task.isCancelled { break }
-                            chunkCount += 1
-                            if chunkCount >= 16384 {
-                                downCounter.add(chunkCount)
-                                chunkCount = 0
-                            }
-                        }
-                        if chunkCount > 0 { downCounter.add(chunkCount) }
-                        return true
-                    } catch {
-                        return false
-                    }
-                }
-
-                let ok = await stream(req)
-                if !ok && !Task.isCancelled {
-                    var fbReq = URLRequest(url: fallbackDownURL)
-                    fbReq.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-                    fbReq.setValue("bytes=0-24999999", forHTTPHeaderField: "Range")
-                    _ = await stream(fbReq)
-                }
-            }
-        }
+        let downStart = ProcessInfo.processInfo.systemUptime
+        downloads.forEach { downCounter.start($0) }
 
         var downSamples: [Double] = []
         var prevBytes: Int64 = 0
@@ -1642,20 +1686,18 @@ final class KestrelEngine: ObservableObject {
         var steadyStartBytes: Int64 = 0
         var steadyStartTime: Double = 0
 
-        for tick in 1...40 {
-            guard !Task.isCancelled else {
-                workers.forEach { $0.cancel() }
-                return
-            }
+        // Two seconds for TCP slow start and CDN fallback, then six seconds of sustained transfer.
+        for tick in 1...76 {
+            guard !Task.isCancelled else { stopDownloads(); return }
             try? await Task.sleep(nanoseconds: 105_000_000)
-            let now = CFAbsoluteTimeGetCurrent()
+            let now = ProcessInfo.processInfo.systemUptime
             let cur = downCounter.value()
             let dt = max(0.05, now - prevTime)
             let instMbps = Double(cur - prevBytes) * 8.0 / dt / 1_000_000.0
             prevBytes = cur
             prevTime = now
 
-            if tick == 6 {
+            if tick >= 19 && tick <= 41 && cur > 0 && steadyStartTime == 0 {
                 steadyStartBytes = cur
                 steadyStartTime = now
             }
@@ -1671,9 +1713,9 @@ final class KestrelEngine: ObservableObject {
                 self.speedDownSamples = downSamples
             }
         }
-        workers.forEach { $0.cancel() }
+        stopDownloads()
 
-        let finalDownTime = CFAbsoluteTimeGetCurrent()
+        let finalDownTime = ProcessInfo.processInfo.systemUptime
         let finalDownBytes = downCounter.value()
         let avgDown: Double = {
             if steadyStartTime > 0 && finalDownTime > steadyStartTime + 0.5 && finalDownBytes > steadyStartBytes {
@@ -1682,7 +1724,7 @@ final class KestrelEngine: ObservableObject {
             return Double(finalDownBytes) * 8.0 / max(0.2, finalDownTime - downStart) / 1_000_000.0
         }()
         withAnimation(.easeOut(duration: 0.2)) {
-            self.speedDownMbps = avgDown
+            self.speedDownMbps = finalDownBytes > 0 ? avgDown : nil
         }
         guard !Task.isCancelled else { return }
 
@@ -1745,24 +1787,43 @@ final class KestrelEngine: ObservableObject {
             pingHistory = [basePing - 1, basePing, basePing + 1, basePing]
         }
         if wasConnected {
+            disconnect()
             startConnect()
         }
     }
 
-    private func restartLiveProxyIfConnected() {
+    private func restartLiveProxyIfConnected(recovering: Bool = false) {
         guard !isPromoBuild && state == .connected else { return }
-        restartProxyTask?.cancel()
+        let previous = restartProxyTask
+        previous?.cancel()
         restartProxyTask = Task { [weak self] in
-            guard let self else { return }
+            await previous?.value
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, let self, self.state == .connected else { return }
+            defer { if !Task.isCancelled { self.restartProxyTask = nil } }
+            if recovering {
+                self.stopSpeedTest()
+                self.state = .connecting
+                self.showToast(self.l10n.toastRetry, kind: .warning)
+            }
+            let expected: TunnelState = recovering ? .connecting : .connected
             let netInfo = await Task.detached(priority: .userInitiated) {
                 Self.detectActiveNetworkServiceAndInterface()
             }.value
-            guard !Task.isCancelled, self.state == .connected else { return }
+            guard !Task.isCancelled, self.state == expected else { return }
+            if recovering && netInfo.iface != self.boundInterface {
+                self.retryConnection()
+                return
+            }
             await self.stopLiveKestrelDaemonAsync()
-            guard !Task.isCancelled, self.state == .connected else { return }
-            let ok = self.startLiveKestrelDaemon(physIface: netInfo.iface)
-            if ok {
-                _ = await self.waitForTunnelReady(timeoutMs: 6000)
+            guard !Task.isCancelled, self.state == expected else { return }
+            let ok = await self.launchEngine(physIface: netInfo.iface, timeoutMs: 9000)
+            guard !Task.isCancelled, self.state == expected else { return }
+            if !ok || (recovering && !Self.tunProcessAlive()) {
+                self.retryConnection()
+            } else if recovering {
+                self.state = .connected
+                self.showToast(self.l10n.toastTunReady, kind: .success)
             }
         }
     }
@@ -1804,15 +1865,32 @@ final class KestrelEngine: ObservableObject {
         return fh
     }
 
-    private func startLiveKestrelDaemon(physIface: String) -> Bool {
-        guard let bin = Bundle.main.url(forResource: "kestrel-proxy", withExtension: nil),
-              let keys = liveKeys else {
+    private func launchEngine(physIface: String, timeoutMs: Int) async -> Bool {
+        var failedRevision: Int?
+        if let updates = engineUpdates, let candidate = updates.candidate() {
+            if startLiveKestrelDaemon(physIface: physIface, bin: candidate.url),
+               await waitForTunnelReady(timeoutMs: timeoutMs) { return true }
+            guard !Task.isCancelled else { return false }
+            failedRevision = candidate.revision
+            await stopLiveKestrelDaemonAsync()
+        }
+        guard !Task.isCancelled,
+              let bin = Bundle.main.url(forResource: "kestrel-proxy", withExtension: nil),
+              startLiveKestrelDaemon(physIface: physIface, bin: bin) else { return false }
+        let ready = await waitForTunnelReady(timeoutMs: timeoutMs)
+        // A network outage can affect both binaries. Do not blacklist an update in that case.
+        if ready, !Task.isCancelled, let failedRevision { engineUpdates?.reject(failedRevision) }
+        return ready
+    }
+
+    private func startLiveKestrelDaemon(physIface: String, bin: URL) -> Bool {
+        guard let keys = liveKeys else {
             return false
         }
         try? FileManager.default.removeItem(atPath: statsPath)
         lastTxBytes = 0
         lastRxBytes = 0
-        lastCustomProxyFailNotified = 0
+        health = TunnelHealth()
 
         writeCustomProxyConfigFile()
         let node = selectedNode
@@ -1838,6 +1916,8 @@ final class KestrelEngine: ObservableObject {
         // Bind outgoing kestrel sockets to the physical NIC (IP_BOUND_IF)
         // so L3 TUN mode (utun) NEVER loops server or DIRECT traffic!
         var env = ProcessInfo.processInfo.environment
+        boundInterface = physIface
+        boundAddress = Self.interfaceAddress(physIface)
         if !physIface.isEmpty {
             env["KESTREL_BIND_IF"] = physIface
         }
@@ -1988,7 +2068,7 @@ final class KestrelEngine: ObservableObject {
     private func recoverOrphanedSystemProxyAsync() {
         let pidFile = kestrelPidPath
         let stFile = statsPath
-        Task.detached(priority: .utility) {
+        disconnectTask = Task.detached(priority: .utility) {
             let netInfo = Self.detectActiveNetworkServiceAndInterface()
             await MainActor.run {
                 if !netInfo.service.isEmpty { self.activeNetService = netInfo.service }
@@ -2001,7 +2081,7 @@ final class KestrelEngine: ObservableObject {
                       pid > 1 else {
                     return false
                 }
-                return kill(pid, 0) == 0
+                return Self.isKestrelProcess(pid)
             }()
 
             if !hasLiveOwnKestrel {
@@ -2075,9 +2155,7 @@ final class KestrelEngine: ObservableObject {
             let alive = Self.pingTunDaemonSync()
             await MainActor.run {
                 self.tunServiceInstalled = alive
-                if !alive && self.tunMode {
-                    self.tunMode = false
-                } else if alive && UserDefaults.standard.object(forKey: "verge_tun_mode_v2") == nil {
+                if alive && UserDefaults.standard.object(forKey: "verge_tun_mode_v2") == nil {
                     self.tunMode = true
                 }
             }
@@ -2198,41 +2276,35 @@ final class KestrelEngine: ObservableObject {
         proxyProc = nil
         try? proxyLogHandle?.close()
         proxyLogHandle = nil
-        let sPort = activeSocksPort
-        let hPort = activeHttpPort
         let pidFile = kestrelPidPath
         let stFile = statsPath
         await Task.detached(priority: .userInitiated) {
-            Self.terminateKestrelProcessSync(proc: existing, socksPort: sPort, httpPort: hPort, pidPath: pidFile, statsPath: stFile)
+            Self.terminateKestrelProcessSync(proc: existing, pidPath: pidFile, statsPath: stFile)
         }.value
     }
 
-    private nonisolated static func terminateKestrelProcessSync(proc: Process?, socksPort: Int, httpPort: Int,
-                                                              pidPath: String, statsPath: String) {
-        if let p = proc, p.isRunning {
-            p.terminate()
-            p.waitUntilExit()
-        }
-        if let raw = try? String(contentsOfFile: pidPath, encoding: .utf8),
-           let pid = Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-           pid > 1 {
-            if kill(pid, SIGTERM) == 0 {
-                for _ in 0..<15 {
-                    if kill(pid, 0) != 0 { break }
-                    usleep(40_000)
-                }
-                if kill(pid, 0) == 0 {
-                    _ = kill(pid, SIGKILL)
-                }
+    private nonisolated static func isKestrelProcess(_ pid: Int32) -> Bool {
+        guard pid > 1 else { return false }
+        var path = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
+        let executable = String(cString: path)
+        let bundled = Bundle.main.url(forResource: "kestrel-proxy", withExtension: nil)?.path
+        let updated = URL.applicationSupportDirectory.appending(path: "Verge/Engine/kestrel-proxy").path
+        return executable == bundled || executable == updated
+    }
+
+    private nonisolated static func terminateKestrelProcessSync(proc: Process?, pidPath: String, statsPath: String) {
+        // An old PID may belong to another app after reboot. Never match command lines.
+        let saved = (try? String(contentsOfFile: pidPath, encoding: .utf8))
+            .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        if let pid = proc?.processIdentifier ?? saved, isKestrelProcess(pid) {
+            _ = kill(pid, SIGTERM)
+            for _ in 0..<30 {
+                if kill(pid, 0) != 0 { break }
+                usleep(50_000)
             }
+            if isKestrelProcess(pid) { _ = kill(pid, SIGKILL) }
         }
-        let killer = Process()
-        killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        killer.arguments = ["-f", "kestrel-proxy client \(socksPort) \(httpPort)"]
-        killer.standardOutput = FileHandle.nullDevice
-        killer.standardError = FileHandle.nullDevice
-        try? killer.run()
-        killer.waitUntilExit()
         try? FileManager.default.removeItem(atPath: pidPath)
         try? FileManager.default.removeItem(atPath: statsPath)
     }
@@ -2243,12 +2315,13 @@ final class KestrelEngine: ObservableObject {
         p.arguments = args
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
-        try? p.run()
+        do { try p.run() } catch { return }
         p.waitUntilExit()
     }
 
     private nonisolated static func proxyOutputMatchesVerge(_ out: String) -> Bool {
-        guard out.contains("Enabled: Yes"), out.contains("Server: 127.0.0.1") else { return false }
+        let lines = out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard lines.contains("Enabled: Yes"), lines.contains("Server: 127.0.0.1") else { return false }
         for line in out.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("Port:") {
@@ -2261,71 +2334,31 @@ final class KestrelEngine: ObservableObject {
         return false
     }
 
-    /// Scans EVERY enabled macOS network service and disables HTTP/HTTPS/SOCKS proxy on any service
-    /// pointing to Verge's local port range (127.0.0.1:10808..10899) or present in extraServices.
+    /// Teardown must not disable a different proxy on the same network service.
     private nonisolated static func disableAllVergeSystemProxiesSync(extraServices: [String]) {
         let svcOut = shellOut("/usr/sbin/networksetup", ["-listallnetworkservices"])
-        let allServices = svcOut.split(separator: "\n")
+        let services = svcOut.split(separator: "\n")
             .map { String($0).trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && !$0.hasPrefix("An asterisk") && !$0.hasPrefix("*") }
-        let extraSet = Set(extraServices.filter { !$0.isEmpty })
-
-        var cleaned = Set<String>()
-        for svc in allServices {
-            let web = shellOut("/usr/sbin/networksetup", ["-getwebproxy", svc])
-            let sec = shellOut("/usr/sbin/networksetup", ["-getsecurewebproxy", svc])
-            let socks = shellOut("/usr/sbin/networksetup", ["-getsocksfirewallproxy", svc])
-            let needsClean = extraSet.contains(svc) ||
-                             proxyOutputMatchesVerge(web) ||
-                             proxyOutputMatchesVerge(sec) ||
-                             proxyOutputMatchesVerge(socks)
-            if needsClean {
-                applyMacSystemProxySync(services: [svc], enable: false, httpPort: 0, socksPort: 0)
-                cleaned.insert(svc)
+        for svc in Set(services + extraServices) where !svc.isEmpty {
+            for kind in ["webproxy", "securewebproxy", "socksfirewallproxy"] {
+                let current = shellOut("/usr/sbin/networksetup", ["-get" + kind, svc])
+                if proxyOutputMatchesVerge(current) {
+                    runNetSetupSync(["-set" + kind + "state", svc, "off"])
+                }
             }
-        }
-        for svc in extraSet where !cleaned.contains(svc) {
-            applyMacSystemProxySync(services: [svc], enable: false, httpPort: 0, socksPort: 0)
         }
     }
 
-    /// Post-disconnect safety check: confirms system proxies are OFF and direct DNS resolution works.
-    private nonisolated static func verifyNetworkRestoredSync(services: [String]) {
+    private nonisolated static func applyMacSystemProxySync(services: [String], httpPort: Int, socksPort: Int) {
         for svc in services where !svc.isEmpty {
-            let web = shellOut("/usr/sbin/networksetup", ["-getwebproxy", svc])
-            let sec = shellOut("/usr/sbin/networksetup", ["-getsecurewebproxy", svc])
-            let socks = shellOut("/usr/sbin/networksetup", ["-getsocksfirewallproxy", svc])
-            if proxyOutputMatchesVerge(web) || proxyOutputMatchesVerge(sec) || proxyOutputMatchesVerge(socks) {
-                applyMacSystemProxySync(services: [svc], enable: false, httpPort: 0, socksPort: 0)
-            }
-        }
-        _ = shellOut("/usr/bin/dscacheutil", ["-flushcache"])
-        var hints = addrinfo()
-        hints.ai_family = AF_INET
-        hints.ai_socktype = SOCK_STREAM
-        var res: UnsafeMutablePointer<addrinfo>?
-        if getaddrinfo("apple.com", "443", &hints, &res) == 0, res != nil {
-            freeaddrinfo(res)
-        } else {
-            _ = shellOut("/usr/bin/dscacheutil", ["-flushcache"])
-        }
-    }
-
-    private nonisolated static func applyMacSystemProxySync(services: [String], enable: Bool, httpPort: Int, socksPort: Int) {
-        for svc in services where !svc.isEmpty {
-            if enable {
-                runNetSetupSync(["-setwebproxy", svc, "127.0.0.1", "\(httpPort)"])
-                runNetSetupSync(["-setsecurewebproxy", svc, "127.0.0.1", "\(httpPort)"])
-                runNetSetupSync(["-setsocksfirewallproxy", svc, "127.0.0.1", "\(socksPort)"])
-                runNetSetupSync(["-setproxybypassdomains", svc, "localhost", "127.0.0.1", "127.0.0.0/8", "::1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "169.254.0.0/16", "*.local", "<local>"])
-                runNetSetupSync(["-setwebproxystate", svc, "on"])
-                runNetSetupSync(["-setsecurewebproxystate", svc, "on"])
-                runNetSetupSync(["-setsocksfirewallproxystate", svc, "on"])
-            } else {
-                runNetSetupSync(["-setwebproxystate", svc, "off"])
-                runNetSetupSync(["-setsecurewebproxystate", svc, "off"])
-                runNetSetupSync(["-setsocksfirewallproxystate", svc, "off"])
-            }
+            runNetSetupSync(["-setwebproxy", svc, "127.0.0.1", "\(httpPort)"])
+            runNetSetupSync(["-setsecurewebproxy", svc, "127.0.0.1", "\(httpPort)"])
+            runNetSetupSync(["-setsocksfirewallproxy", svc, "127.0.0.1", "\(socksPort)"])
+            runNetSetupSync(["-setproxybypassdomains", svc, "localhost", "127.0.0.1", "127.0.0.0/8", "::1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "169.254.0.0/16", "*.local", "<local>"])
+            runNetSetupSync(["-setwebproxystate", svc, "on"])
+            runNetSetupSync(["-setsecurewebproxystate", svc, "on"])
+            runNetSetupSync(["-setsocksfirewallproxystate", svc, "on"])
         }
     }
 
@@ -2352,24 +2385,45 @@ final class KestrelEngine: ObservableObject {
         }
     }
 
+    // Kestrel binds sockets to the physical interface. Its IPv4 address can
+    // change after roaming or waking up even when macOS keeps the same en0.
+    private nonisolated static func interfaceAddress(_ name: String) -> in_addr_t? {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard !name.isEmpty, getifaddrs(&head) == 0, let head else { return nil }
+        defer { freeifaddrs(head) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = head
+        while let entry = cursor?.pointee {
+            cursor = entry.ifa_next
+            guard let addr = entry.ifa_addr, addr.pointee.sa_family == AF_INET,
+                  entry.ifa_flags & UInt32(IFF_UP) != 0, String(cString: entry.ifa_name) == name else { continue }
+            return addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+        }
+        return nil
+    }
+
+    private nonisolated static func tunProcessAlive() -> Bool {
+        guard let raw = try? String(contentsOfFile: "/tmp/verge_tun.pid", encoding: .utf8),
+              let pid = Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 else { return false }
+        return kill(pid, 0) == 0 || errno == EPERM // The helper runs as root.
+    }
+
     private func startLiveTelemetry() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.state == .connected else { return }
 
-                // Watchdog: if kestrel-proxy died unexpectedly, cleanly restore system proxy & notify user
-                if let p = self.proxyProc, !p.isRunning {
-                    self.showToast(self.l10n.toastDaemonLost, kind: .warning, duration: 4.5)
-                    self.disconnect()
-                    return
-                }
-
+                guard self.restartProxyTask == nil else { return }
+                let previousVPN = self.vpnConnsCount
+                var fresh = false
                 self.elapsedSeconds += 1
                 var dTx: UInt64 = 0
                 var dRx: UInt64 = 0
                 if let data = try? Data(contentsOf: URL(fileURLWithPath: self.statsPath)),
                    let st = try? JSONDecoder().decode(LiveStatsPayload.self, from: data) {
+                    let modified = try? URL(fileURLWithPath: self.statsPath)
+                        .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                    fresh = (modified?.timeIntervalSinceNow ?? -10) > -3
                     dTx = st.tx >= self.lastTxBytes ? (st.tx - self.lastTxBytes) : 0
                     dRx = st.rx >= self.lastRxBytes ? (st.rx - self.lastRxBytes) : 0
                     self.lastTxBytes = st.tx
@@ -2384,8 +2438,7 @@ final class KestrelEngine: ObservableObject {
                     }
                     if self.customProxyEnabled && self.hasValidCustomProxy,
                        let cpFail = st.custom_proxy_fail,
-                       cpFail >= self.lastCustomProxyFailNotified + 2 {
-                        self.lastCustomProxyFailNotified = cpFail
+                       self.health.warnAboutProxy(total: cpFail, second: self.elapsedSeconds) {
                         self.showToast(
                             self.l10n.toastCustomProxyFail,
                             kind: .warning,
@@ -2396,6 +2449,22 @@ final class KestrelEngine: ObservableObject {
                     }
                 }
 
+                let sameNetwork = self.boundAddress == nil ||
+                    Self.interfaceAddress(self.boundInterface) == self.boundAddress
+                let tunOK = !self.tunActive || Self.tunProcessAlive()
+                if self.health.needsRecovery(running: self.proxyProc?.isRunning == true,
+                                             tunOK: sameNetwork && tunOK,
+                                             fresh: fresh, ready: self.tunnelPoolReady,
+                                             received: dRx, newTunnels: self.vpnConnsCount > previousVPN) {
+                    // Keep the routes and DNS installed while replacing a dead engine on the same port.
+                    if self.tunActive && tunOK && sameNetwork {
+                        self.restartLiveProxyIfConnected(recovering: true)
+                    } else {
+                        self.retryConnection()
+                    }
+                    return
+                }
+                if self.elapsedSeconds >= 30 && fresh && self.tunnelPoolReady > 0 { self.retryAttempt = 0 }
                 let (uVal, uIsMB) = Self.formatRate(dTx)
                 let (dVal, dIsMB) = Self.formatRate(dRx)
                 withAnimation(.easeOut(duration: 0.28)) {

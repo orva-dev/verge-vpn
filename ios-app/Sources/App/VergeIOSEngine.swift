@@ -170,6 +170,7 @@ final class VergeIOSEngine: ObservableObject {
     @Published var toast: StatusToast? = nil
     @Published var showProxySheet: Bool = false
     @Published var showLocationSheet: Bool = false
+    @Published var showQRScannerSheet: Bool = false
 
     // VPN State & Telemetry
     @Published var state: TunnelState = .disconnected
@@ -689,6 +690,149 @@ final class VergeIOSEngine: ObservableObject {
             }
         } else {
             showToast(l10n.invalidKey, kind: .warning)
+        }
+    }
+
+    // MARK: - Android TV Local Wi-Fi Pairing & QR Export
+
+    struct TVPairTarget: Equatable {
+        let host: String
+        let port: Int
+        let token: String
+        let deviceName: String
+    }
+
+    enum TVPairError: Error {
+        case noActiveKey
+        case nonLocalHost
+        case unreachable
+        case rejected
+    }
+
+    private struct VergeExportPayload: Codable {
+        let psk: String
+        let srv_pub: String
+        let cli_priv: String
+        let server_ip: String
+        let server_port: Int
+        let sni: String
+        let country_ru: String?
+        let country_en: String?
+        let city_ru: String?
+        let city_en: String?
+    }
+
+    /// Exports the currently active tunnel configuration as a `verge://<base64url-json>` URI
+    /// suitable for Android TV or another Verge client (never includes `access_key_sha256`).
+    func exportCurrentVergeURI() -> String? {
+        guard let keys = liveKeys, Self.isValidLiveConfig(keys) else { return nil }
+        let node = selectedNode
+        let host = (keys.server_ip?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? keys.server_ip!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : node.ip
+        let payload = VergeExportPayload(
+            psk: keys.psk,
+            srv_pub: keys.srv_pub,
+            cli_priv: keys.cli_priv,
+            server_ip: host,
+            server_port: keys.server_port ?? node.port,
+            sni: (keys.sni?.isEmpty == false) ? keys.sni! : node.sni,
+            country_ru: keys.country_ru ?? node.countryRu,
+            country_en: keys.country_en ?? node.countryEn,
+            city_ru: keys.city_ru ?? node.cityRu,
+            city_en: keys.city_en ?? node.cityEn
+        )
+        guard let data = try? JSONEncoder().encode(payload) else { return nil }
+        let b64url = data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "verge://\(b64url)"
+    }
+
+    /// Validates that an IPv4 address belongs to a private LAN / link-local subnet so keys can never be sent over the public internet.
+    static func isPrivateLANIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) else { return false }
+        let (a, b) = (parts[0], parts[1])
+        if a == 10 { return true }
+        if a == 172 && (16...31).contains(b) { return true }
+        if a == 192 && b == 168 { return true }
+        if a == 169 && b == 254 { return true }
+        return false
+    }
+
+    /// Parses a `verge-tv://pair?host=...&port=...&token=...&name=...` QR payload.
+    static func parseTVPairPayload(_ raw: String) -> TVPairTarget? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let comps = URLComponents(string: trimmed),
+              comps.scheme?.lowercased() == "verge-tv",
+              comps.host?.lowercased() == "pair",
+              let items = comps.queryItems else {
+            return nil
+        }
+        let map = Dictionary(uniqueKeysWithValues: items.compactMap { item -> (String, String)? in
+            guard let val = item.value else { return nil }
+            return (item.name.lowercased(), val)
+        })
+        guard let host = map["host"], !host.isEmpty,
+              let portStr = map["port"], let port = Int(portStr), (1024...65535).contains(port),
+              let token = map["token"], token.count >= 8 else {
+            return nil
+        }
+        let name = map["name"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return TVPairTarget(
+            host: host,
+            port: port,
+            token: token,
+            deviceName: (name?.isEmpty == false) ? name! : "Android TV"
+        )
+    }
+
+    /// Sends the active `verge://` configuration to an Android TV waiting on the local Wi-Fi network.
+    func sendConfigToTV(_ target: TVPairTarget) async -> Result<String, TVPairError> {
+        guard Self.isPrivateLANIPv4(target.host) else {
+            return .failure(.nonLocalHost)
+        }
+        guard let uri = exportCurrentVergeURI() else {
+            return .failure(.noActiveKey)
+        }
+        guard let url = URL(string: "http://\(target.host):\(target.port)/pair") else {
+            return .failure(.unreachable)
+        }
+        let bodyDict: [String: String] = [
+            "token": target.token,
+            "verge_uri": uri
+        ]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyDict) else {
+            return .failure(.unreachable)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = bodyData
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 8
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+
+        do {
+            let (_, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                return .failure(.unreachable)
+            }
+            if (200...299).contains(http.statusCode) {
+                hapticNotification(.success)
+                showToast(l10n.qrSentTVSuccess, kind: .success, duration: 3.0)
+                return .success(target.deviceName)
+            }
+            return .failure(.rejected)
+        } catch {
+            return .failure(.unreachable)
         }
     }
 

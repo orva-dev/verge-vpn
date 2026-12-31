@@ -344,9 +344,9 @@ struct L10n {
     var toastConnectFail: String  { t("Не удалось запустить канал. Сеть не изменена, проверьте доступность сервера", "Could not establish tunnel. Network unchanged, check server reachability") }
     var toastPortBusy: String     { t("Все локальные порты Verge заняты. Освободите порты и повторите", "All local Verge ports are busy. Free a port and retry") }
     var toastNoLiveCfg: String    { t("Отсутствует конфигурация сервера в сборке", "Server configuration is missing in this build") }
-    var toastDaemonLost: String   { t("Соединение прервано. Системный прокси восстановлен", "Connection dropped. System proxy restored") }
+    var toastRetry: String        { t("Связь потеряна. Подключаемся снова", "Connection lost. Reconnecting") }
     var toastProxySaved: String   { t("Свой прокси сохранён и применён", "Custom proxy saved and applied") }
-    var toastCustomProxyFail: String { t("Свой прокси не отвечает. Отключите его для восстановления ИИ и сайтов", "Custom proxy is unreachable. Disable it to restore AI and sites") }
+    var toastCustomProxyFail: String { t("Несколько запросов через свой прокси остались без ответа. Попробуйте отключить его", "Several requests through your proxy got no response. Try turning it off") }
     var toastDisableProxyBtn: String { t("Отключить", "Disable") }
     var toastWhitelistOn: String  { t("Единый транспорт включён (SNI-каскад)", "Unified transport enabled (SNI cascade)") }
     var toastWhitelistOff: String { t("Базовый SNI без фрагментации", "Standard SNI without fragmentation") }

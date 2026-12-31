@@ -43,6 +43,7 @@
 #include <sys/time.h>
 #ifdef __APPLE__
 #include <net/if.h>
+#include <sys/resource.h>
 #endif
 #include <time.h>
 #include <unistd.h>
@@ -53,7 +54,11 @@
 /* Jetsam-safe memory profile for iOS NEPacketTunnelProvider (50 MB hard cap, target <= 18 MB) */
 #define KESTREL_BATCH_CHUNKS   2
 #define KESTREL_POOL_SIZE      4
+#ifdef __APPLE__
+#define KESTREL_POOL_WORKERS   3
+#else
 #define KESTREL_POOL_WORKERS   1
+#endif
 #define KESTREL_MAX_CONNS      128
 #define KESTREL_STACK_RELAY    (64 * 1024)
 #define KESTREL_STACK_WORKER   (96 * 1024)
@@ -117,7 +122,10 @@ static void on_sig(int sig) {
 /* Socket Tuning & Reliable I/O                                              */
 /* ------------------------------------------------------------------------- */
 
-static void tune_tcp(int fd) {
+/* Negotiate enough window scale in the SYN for long-haul desktop tunnels.
+ * Keep local, direct and embedded sockets on their smaller memory budgets. */
+static void tune_tcp(int fd, int tunnel) {
+    (void)tunnel;
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
@@ -152,16 +160,17 @@ static void tune_tcp(int fd) {
     int buf = 128 * 1024;
 #else
     int buf = 1024 * 1024;
+#ifdef __APPLE__
+    if (tunnel) buf = 8 * 1024 * 1024;
+#endif
 #endif
 #endif
 
-    if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf)) != 0) {
-        int fallback = 128 * 1024;
-        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &fallback, sizeof(fallback));
-    }
-    if (setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf)) != 0) {
-        int fallback = 128 * 1024;
-        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &fallback, sizeof(fallback));
+    const int options[] = { SO_RCVBUF, SO_SNDBUF };
+    for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); i++) {
+        for (int size = buf; size >= 128 * 1024; size /= 2) {
+            if (setsockopt(fd, SOL_SOCKET, options[i], &size, sizeof(size)) == 0) break;
+        }
     }
 }
 
@@ -492,7 +501,7 @@ static int resolve_ipv4_direct(const char *host, struct in_addr *out, int timeou
 }
 
 static int connect_nonblock_sa(const struct sockaddr *sa, socklen_t salen, int family,
-                               int socktype, int proto, int timeout_ms) {
+                               int socktype, int proto, int timeout_ms, int tunnel) {
     int fd = socket(family, socktype, proto);
     if (fd < 0) return -1;
 
@@ -505,6 +514,7 @@ static int connect_nonblock_sa(const struct sockaddr *sa, socklen_t salen, int f
         bind_socket_to_phys_if(fd, family);
     }
 
+    if (tunnel) tune_tcp(fd, 1);
     sable_set_nonblock(fd);
     int r = connect(fd, sa, salen);
     if (r == 0 || errno == EINPROGRESS) {
@@ -523,7 +533,7 @@ static int connect_nonblock_sa(const struct sockaddr *sa, socklen_t salen, int f
             if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0) {
                 int fl = fcntl(fd, F_GETFL, 0);
                 fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
-                tune_tcp(fd);
+                if (!tunnel) tune_tcp(fd, 0);
                 return fd;
             }
         }
@@ -532,7 +542,7 @@ static int connect_nonblock_sa(const struct sockaddr *sa, socklen_t salen, int f
     return -1;
 }
 
-static int dial_tcp_family(const char *host, uint16_t port, int timeout_ms, int family) {
+static int dial_tcp_family(const char *host, uint16_t port, int timeout_ms, int family, int tunnel) {
     /* Fast path: IPv4 literal or DNS cache hit -> zero getaddrinfo() overhead */
     if (family == AF_INET) {
         struct in_addr cached;
@@ -549,7 +559,7 @@ static int dial_tcp_family(const char *host, uint16_t port, int timeout_ms, int 
             sa.sin_port = htons(port);
             sa.sin_addr = cached;
             int fd = connect_nonblock_sa((struct sockaddr *)&sa, sizeof(sa),
-                                         AF_INET, SOCK_STREAM, IPPROTO_TCP, timeout_ms);
+                                         AF_INET, SOCK_STREAM, IPPROTO_TCP, timeout_ms, tunnel);
             if (fd >= 0 || is_lit) return fd;
             dns_cache_invalidate(host);
         }
@@ -573,7 +583,7 @@ static int dial_tcp_family(const char *host, uint16_t port, int timeout_ms, int 
                 }
             }
             fd = connect_nonblock_sa(rp->ai_addr, rp->ai_addrlen,
-                                     rp->ai_family, rp->ai_socktype, rp->ai_protocol, timeout_ms);
+                                     rp->ai_family, rp->ai_socktype, rp->ai_protocol, timeout_ms, tunnel);
             if (fd >= 0) {
                 if (rp->ai_family == AF_INET) {
                     const struct sockaddr_in *sin = (const struct sockaddr_in *)rp->ai_addr;
@@ -598,7 +608,7 @@ static int dial_tcp_family(const char *host, uint16_t port, int timeout_ms, int 
             sa.sin_port = htons(port);
             sa.sin_addr = direct_addr;
             fd = connect_nonblock_sa((struct sockaddr *)&sa, sizeof(sa),
-                                     AF_INET, SOCK_STREAM, IPPROTO_TCP, timeout_ms);
+                                     AF_INET, SOCK_STREAM, IPPROTO_TCP, timeout_ms, tunnel);
             if (fd >= 0) {
                 dns_cache_put(host, direct_addr);
             }
@@ -607,10 +617,18 @@ static int dial_tcp_family(const char *host, uint16_t port, int timeout_ms, int 
     return fd;
 }
 
+static int dial_tcp_profile(const char *host, uint16_t port, int timeout_ms, int tunnel) {
+    struct in6_addr v6;
+    if (inet_pton(AF_INET6, host, &v6) == 1)
+        return dial_tcp_family(host, port, timeout_ms, AF_INET6, tunnel);
+    int fd = dial_tcp_family(host, port, timeout_ms, AF_INET, tunnel);
+    struct in_addr v4;
+    if (fd >= 0 || inet_pton(AF_INET, host, &v4) == 1) return fd;
+    return dial_tcp_family(host, port, timeout_ms, AF_INET6, tunnel);
+}
+
 static int dial_tcp(const char *host, uint16_t port, int timeout_ms) {
-    int fd = dial_tcp_family(host, port, timeout_ms, AF_INET);
-    if (fd >= 0) return fd;
-    return dial_tcp_family(host, port, timeout_ms, AF_INET6);
+    return dial_tcp_profile(host, port, timeout_ms, 0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1634,7 +1652,7 @@ static void *serve_connection(void *arg, lease_t *slot) {
         return NULL;
     }
 
-    tune_tcp(cfd);
+    tune_tcp(cfd, 0);
     set_sock_timeout_sec(cfd, 10);
 
     uint8_t buf[4096];
@@ -1942,10 +1960,11 @@ typedef struct {
     char     stats_file[256];
 
     pthread_mutex_t    cfg_mu;
-    pthread_mutex_t    cascade_mu;
+    uint64_t           route_epoch;
+    unsigned           route_index;
+    int                route_ready;
     char               active_sni[64];
     char               preferred_mobile_sni[64];
-    int                mobile_sni_pinned;
     custom_proxy_cfg_t custom_proxy;
     domain_set_t       ad_set;
     domain_set_t       ru_direct_set;
@@ -1958,6 +1977,10 @@ typedef struct {
     int              pool_count;
     int              demand;
     int              pool_opening;
+    uint64_t         started_ms;
+    uint64_t         first_ready_ms;
+    uint64_t         pool_hits, pool_misses;
+    uint64_t         dial_ok, dial_fail, tcp_fail;
 } cli_ctx_t;
 
 /*
@@ -2246,11 +2269,10 @@ static int write_client_hello_fragmented(int sfd, const uint8_t *ch, size_t ch_l
 static int open_verge_raw_tunnel_once(const cli_ctx_t *cli, const char *sni,
                                       int fragment_ch, int timeout_ms,
                                       kestrel_stream_t *ks_out) {
-    int sfd = dial_tcp(cli->srv_host, cli->srv_port, timeout_ms);
-    if (sfd < 0) return -1;
-    int sec = (timeout_ms + 999) / 1000;
-    if (sec < 3) sec = 3;
-    set_sock_timeout_sec(sfd, sec);
+    uint64_t deadline = sable_now_ms() + (uint64_t)timeout_ms;
+    int sfd = dial_tcp_profile(cli->srv_host, cli->srv_port, timeout_ms, 1);
+    if (sfd < 0) return -2;
+    set_sock_timeout_sec(sfd, 1);
 
     sable_session_t sess;
     sable_session_init(&sess, cli->psk, cli->cli_priv, cli->srv_pub, 1380, 0, 0);
@@ -2278,7 +2300,16 @@ static int open_verge_raw_tunnel_once(const cli_ctx_t *cli, const char *sni,
     size_t rx_len = 0, rlen = 0, consumed = 0;
     int res = SABLE_TCP_NEED_MORE;
     while (rx_len < sizeof(sh_rx)) {
-        ssize_t n = recv(sfd, sh_rx + rx_len, sizeof(sh_rx) - rx_len, 0);
+        // An incomplete reply cannot reset the budget on every fragment.
+        uint64_t now = sable_now_ms();
+        if (g_stop || now >= deadline) break;
+        int left = (int)(deadline - now);
+        struct pollfd reply = { .fd = sfd, .events = POLLIN };
+        int pr = poll(&reply, 1, left > 100 ? 100 : left);
+        if (pr == 0 || (pr < 0 && errno == EINTR)) continue;
+        if (pr < 0) break;
+        ssize_t n = recv(sfd, sh_rx + rx_len, sizeof(sh_rx) - rx_len, MSG_DONTWAIT);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) { close(sfd); sable_session_wipe(&sess); return -1; }
         rx_len += (size_t)n;
         res = sable_tls_unwrap_server_hello(sh_rx, rx_len,
@@ -2309,74 +2340,18 @@ static int open_verge_raw_tunnel_once(const cli_ctx_t *cli, const char *sni,
     return 0;
 }
 
-static int open_verge_raw_tunnel(cli_ctx_t *cli, kestrel_stream_t *ks_out) {
-    if (!atomic_load(&cli->mobile_bypass)) {
-        if (open_verge_raw_tunnel_once(cli, cli->sni, 0, 6000, ks_out) == 0) {
-            pthread_mutex_lock(&cli->cfg_mu);
-            snprintf(cli->active_sni, sizeof(cli->active_sni), "%.63s", cli->sni);
-            pthread_mutex_unlock(&cli->cfg_mu);
-            return 0;
-        }
-        return -1;
-    }
-
-    /*
-     * Unified Kestrel v6 Transport (Cellular 5G/LTE + Wi-Fi + macOS):
-     *   1. Try already-pinned winning SNI first with 3-segment ClientHello fragmentation (0 probe overhead).
-     *   2. On first dial or failover, serialize cascade probing via cascade_mu so parallel pool workers
-     *      don't stampede; walk Russian Whitelist SNIs (max.ru -> vk.com -> yandex.ru -> miranda-media.ru ->
-     *      ozon.ru -> gosuslugi.ru -> fragmented base SNI) and pin the first winner instantly.
-     *   3. Final non-fragmented base SNI fallback for strict middleboxes that drop split ClientHello.
-     */
-    char pinned[64] = {0};
-    int has_pinned = 0;
+/* Select the existing transport profile under cfg_mu. All network I/O is
+ * outside the lock. A late timeout cannot invalidate a newer success. */
+static int open_verge_raw_tunnel(cli_ctx_t *cli, kestrel_stream_t *ks_out, int background) {
+    char host[128];
     pthread_mutex_lock(&cli->cfg_mu);
-    if (cli->mobile_sni_pinned && cli->active_sni[0]) {
-        snprintf(pinned, sizeof(pinned), "%s", cli->active_sni);
-        has_pinned = 1;
-    }
-    pthread_mutex_unlock(&cli->cfg_mu);
-
-    if (has_pinned) {
-        if (open_verge_raw_tunnel_once(cli, pinned, 1, 3500, ks_out) == 0) {
-            return 0;
-        }
-    }
-
-    pthread_mutex_lock(&cli->cascade_mu);
-    if (g_stop) {
-        pthread_mutex_unlock(&cli->cascade_mu);
-        return -1;
-    }
-
-    /* Check if another worker already discovered and pinned a fresh working SNI while we waited */
-    char cur_pinned[64] = {0};
-    char pref[64] = {0};
-    int cur_has_pinned = 0;
-    pthread_mutex_lock(&cli->cfg_mu);
-    if (cli->mobile_sni_pinned && cli->active_sni[0]) {
-        snprintf(cur_pinned, sizeof(cur_pinned), "%s", cli->active_sni);
-        cur_has_pinned = 1;
-    }
-    if (cli->preferred_mobile_sni[0]) {
-        snprintf(pref, sizeof(pref), "%s", cli->preferred_mobile_sni);
-    }
-    pthread_mutex_unlock(&cli->cfg_mu);
-
-    if (cur_has_pinned && (!has_pinned || strcasecmp(cur_pinned, pinned) != 0)) {
-        pthread_mutex_unlock(&cli->cascade_mu);
-        if (open_verge_raw_tunnel_once(cli, cur_pinned, 1, 3500, ks_out) == 0) {
-            return 0;
-        }
-        pthread_mutex_lock(&cli->cascade_mu);
-    }
-
-    if (has_pinned) {
-        pthread_mutex_lock(&cli->cfg_mu);
-        cli->mobile_sni_pinned = 0;
+    if (g_stop || (!background && !cli->route_ready)) {
         pthread_mutex_unlock(&cli->cfg_mu);
+        return -1;
     }
-
+    uint64_t epoch = cli->route_epoch;
+    int mobile = atomic_load(&cli->mobile_bypass);
+    const char *pref = cli->preferred_mobile_sni;
     static const char *whitelist_snis[] = {
         "max.ru",
         "vk.com",
@@ -2401,31 +2376,40 @@ static int open_verge_raw_tunnel(cli_ctx_t *cli, kestrel_stream_t *ks_out) {
         if (!dup) candidates[ncand++] = cli->sni; /* Fragmented base SNI fallback */
     }
 
-    for (int i = 0; i < ncand && !g_stop; i++) {
-        const char *cand = candidates[i];
-        if (has_pinned && strcasecmp(cand, pinned) == 0) continue;
-        if (open_verge_raw_tunnel_once(cli, cand, 1, 2400, ks_out) == 0) {
-            pthread_mutex_lock(&cli->cfg_mu);
-            snprintf(cli->active_sni, sizeof(cli->active_sni), "%.63s", cand);
-            cli->mobile_sni_pinned = 1;
-            pthread_mutex_unlock(&cli->cfg_mu);
-            pthread_mutex_unlock(&cli->cascade_mu);
-            return 0;
+    unsigned count = mobile ? (unsigned)ncand + 1 : 1;
+    unsigned index = cli->route_index % count;
+    unsigned selected = index;
+#if !defined(KESTREL_IOS_EMBEDDED) || defined(__APPLE__)
+    // Apple clients prefer the configured endpoint unless explicitly overridden.
+    if (mobile && !pref[0] && cli->sni[0])
+        selected = index ? index - 1 : (unsigned)ncand;
+#endif
+    int fragment = mobile && selected < (unsigned)ncand;
+    snprintf(host, sizeof(host), "%s", fragment ? candidates[selected] : cli->sni);
+    int timeout = !mobile ? 6000 : (cli->route_ready ? 3500 : 2400);
+    pthread_mutex_unlock(&cli->cfg_mu);
+
+    int rc = open_verge_raw_tunnel_once(cli, host, fragment, timeout, ks_out);
+    pthread_mutex_lock(&cli->cfg_mu);
+    if (rc == 0) cli->dial_ok++;
+    else {
+        cli->dial_fail++;
+        if (rc == -2) cli->tcp_fail++;
+    }
+    if (epoch == cli->route_epoch) {
+        if (rc == 0) {
+            cli->route_ready = 1;
+            snprintf(cli->active_sni, sizeof(cli->active_sni), "%.63s", host);
+            cli->route_epoch++;
+        } else if (background) {
+            // Only the fixed-size pool can advance discovery during an outage.
+            cli->route_index = (index + 1) % count;
+            cli->route_ready = 0;
+            cli->route_epoch++;
         }
     }
-
-    /* Final unfragmented fallback on base SNI (for rare middleboxes that drop split ClientHello) */
-    if (!g_stop && cli->sni[0] &&
-        open_verge_raw_tunnel_once(cli, cli->sni, 0, 2400, ks_out) == 0) {
-        pthread_mutex_lock(&cli->cfg_mu);
-        snprintf(cli->active_sni, sizeof(cli->active_sni), "%.63s", cli->sni);
-        pthread_mutex_unlock(&cli->cfg_mu);
-        pthread_mutex_unlock(&cli->cascade_mu);
-        return 0;
-    }
-
-    pthread_mutex_unlock(&cli->cascade_mu);
-    return -1;
+    pthread_mutex_unlock(&cli->cfg_mu);
+    return rc;
 }
 
 static int pool_pop(cli_ctx_t *cli, kestrel_stream_t *out) {
@@ -2438,6 +2422,8 @@ static int pool_pop(cli_ctx_t *cli, kestrel_stream_t *out) {
         int pr = poll(&pfd, 1, 0);
         if (!stale && pr == 0) {
             *out = cand;
+            cli->pool_hits++;
+            pthread_cond_broadcast(&cli->pool_cv);
             if (!cli->pool_count && cli->demand < KESTREL_POOL_SIZE - 4) cli->demand++;
             pthread_mutex_unlock(&cli->pool_mu);
             return 0;
@@ -2448,7 +2434,7 @@ static int pool_pop(cli_ctx_t *cli, kestrel_stream_t *out) {
     return -1;
 }
 
-static void pool_sleep_interruptible(cli_ctx_t *cli, uint64_t expected_gen, long sleep_ms) {
+static struct timespec after_ms(long sleep_ms) {
     struct timeval tv;
     gettimeofday(&tv, NULL);
     long add_sec = sleep_ms / 1000;
@@ -2461,6 +2447,11 @@ static void pool_sleep_interruptible(cli_ctx_t *cli, uint64_t expected_gen, long
         abstime.tv_nsec %= 1000000000L;
     }
 
+    return abstime;
+}
+
+static void pool_sleep_interruptible(cli_ctx_t *cli, uint64_t expected_gen, long sleep_ms) {
+    struct timespec abstime = after_ms(sleep_ms);
     pthread_mutex_lock(&cli->pool_mu);
     if (!g_stop && cli->pool_gen == expected_gen) {
         pthread_cond_timedwait(&cli->pool_cv, &cli->pool_mu, &abstime);
@@ -2486,7 +2477,10 @@ static void *pool_maintainer_thread(void *arg) {
             struct pollfd pfd = { .fd = c->fd, .events = POLLIN };
             int dead = (now > c->created_ms + KESTREL_POOL_TTL_MS) || (poll(&pfd, 1, 0) != 0);
             if (!dead && now >= c->next_ka_ms) {
-                if (kstream_send(c, NULL, 0) != 0) dead = 1;
+                /* Do not let a wedged idle socket block all pool consumers. */
+                int flags = fcntl(c->fd, F_GETFL, 0);
+                if (flags < 0 || fcntl(c->fd, F_SETFL, flags | O_NONBLOCK) != 0 ||
+                    kstream_send(c, NULL, 0) != 0 || fcntl(c->fd, F_SETFL, flags) != 0) dead = 1;
                 else c->next_ka_ms = now + keepalive_ms();
             }
             if (dead) ks_close_and_wipe(c);
@@ -2499,18 +2493,25 @@ static void *pool_maintainer_thread(void *arg) {
         /* Count reservations as well as established sockets: all three
          * desktop workers can observe the same last free slot. */
         int need = 4 + cli->demand - cli->pool_count - cli->pool_opening;
+        int stagger = !cli->first_ready_ms && !fail_streak ? 50 * cli->pool_opening : 0;
         if (need > 0) cli->pool_opening++;
         uint64_t cur_gen = cli->pool_gen;
         pthread_mutex_unlock(&cli->pool_mu);
 
         if (need > 0) {
+            if (stagger) pool_sleep_interruptible(cli, cur_gen, stagger);
             kestrel_stream_t fresh;
-            if (open_verge_raw_tunnel(cli, &fresh) == 0) {
+            if (open_verge_raw_tunnel(cli, &fresh, 1) == 0) {
                 fail_streak = 0;
                 pthread_mutex_lock(&cli->pool_mu);
                 cli->pool_opening--;
                 if (!g_stop && cli->pool_gen == cur_gen && cli->pool_count < 4 + cli->demand) {
                     cli->pool[cli->pool_count++] = fresh;
+                    if (!cli->first_ready_ms) {
+                        uint64_t elapsed = sable_now_ms() - cli->started_ms;
+                        cli->first_ready_ms = elapsed ? elapsed : 1;
+                    }
+                    pthread_cond_broadcast(&cli->pool_cv);
                 } else {
                     ks_close_and_wipe(&fresh);
                 }
@@ -2532,6 +2533,32 @@ static void *pool_maintainer_thread(void *arg) {
         pool_sleep_interruptible(cli, cur_gen, sleep_ms);
     }
     return NULL;
+}
+
+/* During initial discovery, requests share the bounded warm-up instead of
+ * queuing a separate sequence of handshakes per application connection. */
+static int acquire_stream(cli_ctx_t *cli, kestrel_stream_t *ks) {
+    if (pool_pop(cli, ks) == 0) return 1;
+    pthread_mutex_lock(&cli->pool_mu);
+    cli->pool_misses++;
+    pthread_mutex_unlock(&cli->pool_mu);
+    uint64_t deadline = sable_now_ms() + 4500;
+    for (;;) {
+        if (g_stop || sable_now_ms() >= deadline) return -1;
+        pthread_mutex_lock(&cli->cfg_mu);
+        int ready = cli->route_ready;
+        pthread_mutex_unlock(&cli->cfg_mu);
+        if (ready) {
+            if (open_verge_raw_tunnel(cli, ks, 0) == 0) return 0;
+            return pool_pop(cli, ks) == 0 ? 1 : -1;
+        }
+        struct timespec limit = after_ms(100);
+        pthread_mutex_lock(&cli->pool_mu);
+        if (!cli->pool_count && !g_stop)
+            pthread_cond_timedwait(&cli->pool_cv, &cli->pool_mu, &limit);
+        pthread_mutex_unlock(&cli->pool_mu);
+        if (pool_pop(cli, ks) == 0) return 1;
+    }
 }
 
 static size_t build_connect_header(cli_ctx_t *cli, const char *target_host, uint16_t target_port,
@@ -2580,10 +2607,8 @@ static int acquire_verge_tunnel(cli_ctx_t *cli, const char *target_host, uint16_
     size_t hdr_len = build_connect_header(cli, target_host, target_port, hdr, sizeof(hdr), used_custom_proxy_out);
     if (hdr_len == 0) return -1;
 
-    int from_pool = (pool_pop(cli, ks_out) == 0);
-    if (!from_pool) {
-        if (open_verge_raw_tunnel(cli, ks_out) != 0) return -1;
-    }
+    int from_pool = acquire_stream(cli, ks_out);
+    if (from_pool < 0) return -1;
 
     size_t piggy = (initial_len > 0 && hdr_len + initial_len <= KESTREL_CHUNK_MAX) ? initial_len : 0;
     uint8_t *frame = (uint8_t *)malloc(hdr_len + piggy);
@@ -2594,7 +2619,7 @@ static int acquire_verge_tunnel(cli_ctx_t *cli, const char *target_host, uint16_
     int sr = kstream_send(ks_out, frame, hdr_len + piggy);
     if (sr != 0 && from_pool) {
         ks_close_and_wipe(ks_out);
-        if (open_verge_raw_tunnel(cli, ks_out) == 0) {
+        if (acquire_stream(cli, ks_out) >= 0) {
             sr = kstream_send(ks_out, frame, hdr_len + piggy);
         }
     }
@@ -2910,7 +2935,7 @@ static void *cli_worker(void *arg) {
         close(cfd);
         return NULL;
     }
-    tune_tcp(cfd);
+    tune_tcp(cfd, 0);
     set_sock_timeout_sec(cfd, 15);
 
     if (is_socks) {
@@ -3081,7 +3106,14 @@ static void *cli_listener_thread(void *arg) {
         if (poll(&pfd, 1, 200) <= 0) continue;
 #endif
         int cfd = accept(lfd, NULL, NULL);
-        if (cfd < 0) continue;
+        if (cfd < 0) {
+            if (errno == EMFILE || errno == ENFILE) {
+                // A pending accept stays readable until a descriptor is available.
+                struct timespec pause = { .tv_nsec = 50000000L };
+                nanosleep(&pause, NULL);
+            }
+            continue;
+        }
         cli_worker_arg_t *wa = (cli_worker_arg_t *)malloc(sizeof(*wa));
         if (!wa) { close(cfd); continue; }
         wa->cli = la->cli;
@@ -3159,7 +3191,6 @@ static void ios_stop_locked(void) {
     domain_set_free(&g_ios_cli.ai_set);
     pthread_cond_destroy(&g_ios_cli.pool_cv);
     pthread_mutex_destroy(&g_ios_cli.pool_mu);
-    pthread_mutex_destroy(&g_ios_cli.cascade_mu);
     pthread_mutex_destroy(&g_ios_cli.cfg_mu);
     sable_secure_zero(&g_ios_cli, sizeof(g_ios_cli));
     g_ios_running = 0;
@@ -3209,10 +3240,9 @@ int kestrel_ios_start(const char *srv_host, uint16_t srv_port, const char *sni,
     /* Unified Kestrel v6 Transport active by default across cellular & Wi-Fi */
     atomic_store(&g_ios_cli.mobile_bypass, 1);
     snprintf(g_ios_cli.active_sni, sizeof(g_ios_cli.active_sni), "%.63s", g_ios_cli.sni);
-    g_ios_cli.mobile_sni_pinned = 0;
+    g_ios_cli.started_ms = sable_now_ms();
     g_ios_cli.fast_open = 1;
     pthread_mutex_init(&g_ios_cli.cfg_mu, NULL);
-    pthread_mutex_init(&g_ios_cli.cascade_mu, NULL);
     pthread_mutex_init(&g_ios_cli.pool_mu, NULL);
     pthread_cond_init(&g_ios_cli.pool_cv, NULL);
     cli_init_builtin_domains(&g_ios_cli, adblock_file);
@@ -3225,7 +3255,6 @@ int kestrel_ios_start(const char *srv_host, uint16_t srv_port, const char *sni,
         domain_set_free(&g_ios_cli.ai_set);
         pthread_cond_destroy(&g_ios_cli.pool_cv);
         pthread_mutex_destroy(&g_ios_cli.pool_mu);
-        pthread_mutex_destroy(&g_ios_cli.cascade_mu);
         pthread_mutex_destroy(&g_ios_cli.cfg_mu);
         sable_secure_zero(&g_ios_cli, sizeof(g_ios_cli));
         pthread_mutex_unlock(&g_ios_mu);
@@ -3244,7 +3273,6 @@ int kestrel_ios_start(const char *srv_host, uint16_t srv_port, const char *sni,
             domain_set_free(&g_ios_cli.ai_set);
             pthread_cond_destroy(&g_ios_cli.pool_cv);
             pthread_mutex_destroy(&g_ios_cli.pool_mu);
-            pthread_mutex_destroy(&g_ios_cli.cascade_mu);
             pthread_mutex_destroy(&g_ios_cli.cfg_mu);
             sable_secure_zero(&g_ios_cli, sizeof(g_ios_cli));
             pthread_mutex_unlock(&g_ios_mu);
@@ -3328,7 +3356,9 @@ void kestrel_ios_reset_pool(void) {
     pthread_mutex_lock(&g_ios_mu);
     if (g_ios_running) {
         pthread_mutex_lock(&g_ios_cli.cfg_mu);
-        g_ios_cli.mobile_sni_pinned = 0;
+        g_ios_cli.route_epoch++;
+        g_ios_cli.route_ready = 0;
+        g_ios_cli.route_index = 0;
         pthread_mutex_unlock(&g_ios_cli.cfg_mu);
         pthread_mutex_lock(&g_ios_cli.pool_mu);
         for (int i = 0; i < g_ios_cli.pool_count; i++) {
@@ -3352,7 +3382,9 @@ void kestrel_ios_set_mobile_bypass(int enabled, const char *preferred_sni) {
         } else {
             g_ios_cli.preferred_mobile_sni[0] = '\0';
         }
-        g_ios_cli.mobile_sni_pinned = 0;
+        g_ios_cli.route_epoch++;
+        g_ios_cli.route_ready = 0;
+        g_ios_cli.route_index = 0;
         if (!en) {
             snprintf(g_ios_cli.active_sni, sizeof(g_ios_cli.active_sni), "%.63s", g_ios_cli.sni);
         }
@@ -3404,24 +3436,28 @@ void kestrel_ios_stop(void) {
 
 #else /* !KESTREL_IOS_EMBEDDED */
 
-static void cli_write_stats_json(cli_ctx_t *cli) {
-    if (!cli->stats_file[0]) return;
+static int cli_write_stats_json(cli_ctx_t *cli) {
+    if (!cli->stats_file[0]) return 1;
     char tmp[300];
     char sni_snap[64];
     int pool_ready = 0;
 
     pthread_mutex_lock(&cli->cfg_mu);
+    uint64_t ok = cli->dial_ok, failed = cli->dial_fail, tcp_failed = cli->tcp_fail;
     snprintf(sni_snap, sizeof(sni_snap), "%.63s", cli->active_sni[0] ? cli->active_sni : cli->sni);
     pthread_mutex_unlock(&cli->cfg_mu);
 
     pthread_mutex_lock(&cli->pool_mu);
     pool_ready = cli->pool_count;
+    uint64_t first = cli->first_ready_ms, hits = cli->pool_hits, misses = cli->pool_misses;
     pthread_mutex_unlock(&cli->pool_mu);
 
     snprintf(tmp, sizeof(tmp), "%s.tmp", cli->stats_file);
     FILE *f = fopen(tmp, "w");
     if (f) {
-        fprintf(f, "{\"tx\":%llu,\"rx\":%llu,\"vpn\":%llu,\"direct\":%llu,\"ads\":%llu,\"active\":%d,\"pool_ready\":%d,\"mobile_bypass\":%d,\"active_sni\":\"%s\",\"custom_proxy_fail\":%llu}\n",
+        fprintf(f, "{\"tx\":%llu,\"rx\":%llu,\"vpn\":%llu,\"direct\":%llu,\"ads\":%llu,\"active\":%d,\"pool_ready\":%d,\"mobile_bypass\":%d,\"active_sni\":\"%s\",\"custom_proxy_fail\":%llu,"
+                   "\"first_ready_ms\":%llu,\"handshakes_ok\":%llu,\"handshakes_failed\":%llu,"
+                   "\"tcp_failed\":%llu,\"pool_hits\":%llu,\"pool_misses\":%llu}\n",
                 (unsigned long long)atomic_load(&g_tx_bytes),
                 (unsigned long long)atomic_load(&g_rx_bytes),
                 (unsigned long long)atomic_load(&g_vpn_conns),
@@ -3431,13 +3467,34 @@ static void cli_write_stats_json(cli_ctx_t *cli) {
                 pool_ready,
                 atomic_load(&cli->mobile_bypass),
                 sni_snap,
-                (unsigned long long)atomic_load(&g_custom_proxy_fail));
+                (unsigned long long)atomic_load(&g_custom_proxy_fail),
+                (unsigned long long)first, (unsigned long long)ok, (unsigned long long)failed,
+                (unsigned long long)tcp_failed, (unsigned long long)hits, (unsigned long long)misses);
         fclose(f);
         rename(tmp, cli->stats_file);
     }
+    return pool_ready > 0;
 }
 
+#ifdef __APPLE__
+/* launchd may start the standalone client with only 256 descriptors.
+ * Each relay owns two sockets, plus idle tunnels, listeners and stats. */
+static void reserve_client_descriptors(void) {
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return;
+    rlim_t target = 2 * KESTREL_MAX_CONNS + KESTREL_POOL_SIZE + 64;
+    if (target > limit.rlim_max) target = limit.rlim_max;
+    if (limit.rlim_cur >= target) return;
+    limit.rlim_cur = target;
+    if (setrlimit(RLIMIT_NOFILE, &limit) != 0)
+        fprintf(stderr, "kestrel: descriptor budget unchanged (%d)\n", errno);
+}
+#endif
+
 static int run_proxy_client(cli_ctx_t *cli, uint16_t socks_port, uint16_t http_port) {
+#ifdef __APPLE__
+    reserve_client_descriptors();
+#endif
     /* Fail-fast synchronous bind BEFORE spawning any worker/pool threads */
     int socks_lfd = open_local_listener(socks_port);
     if (socks_lfd < 0) {
@@ -3457,8 +3514,8 @@ static int run_proxy_client(cli_ctx_t *cli, uint16_t socks_port, uint16_t http_p
         }
     }
 
+    cli->started_ms = sable_now_ms();
     pthread_mutex_init(&cli->cfg_mu, NULL);
-    pthread_mutex_init(&cli->cascade_mu, NULL);
     pthread_mutex_init(&cli->pool_mu, NULL);
     pthread_cond_init(&cli->pool_cv, NULL);
 
@@ -3476,21 +3533,23 @@ static int run_proxy_client(cli_ctx_t *cli, uint16_t socks_port, uint16_t http_p
 
     const char *pmode = (cli->custom_proxy.mode == CUSTOM_PROXY_ALL) ? "all"
                       : (cli->custom_proxy.mode == CUSTOM_PROXY_AI)  ? "ai" : "off";
-    fprintf(stderr, "kestrel-proxy client v6 ready: SOCKS5=127.0.0.1:%u HTTP=127.0.0.1:%u -> %s:%u (split_ru=%d adblock=%d[%zu] mobile_bypass=%d pool=%d/%d custom_proxy=%s sni_sniff=1)\n",
-            (unsigned)socks_port, (unsigned)http_port, cli->srv_host, (unsigned)cli->srv_port,
+    fprintf(stderr, "kestrel-proxy client v6 ready: SOCKS5=127.0.0.1:%u HTTP=127.0.0.1:%u (split_ru=%d adblock=%d[%zu] mobile_bypass=%d pool=%d/%d custom_proxy=%s sni_sniff=1)\n",
+            (unsigned)socks_port, (unsigned)http_port,
             atomic_load(&cli->split_ru), atomic_load(&cli->adblock), cli->ad_set.count,
             atomic_load(&cli->mobile_bypass),
             KESTREL_POOL_SIZE, KESTREL_POOL_WORKERS, pmode);
 
-    cli_write_stats_json(cli);
-
-    int fast_ticks = 0;
+    // Publish the first authenticated socket immediately, even if the
+    // handshake completes between the initial snapshot and the wait.
+    int reported = 0;
     while (!g_stop) {
-        long sleep_ns = (fast_ticks < 20) ? 150000000L : 500000000L;
-        if (fast_ticks < 20) fast_ticks++;
-        struct timespec ts = { .tv_sec = 0, .tv_nsec = sleep_ns };
-        nanosleep(&ts, NULL);
-        cli_write_stats_json(cli);
+        reported |= cli_write_stats_json(cli);
+        struct timespec limit = after_ms(500);
+        pthread_mutex_lock(&cli->pool_mu);
+        while (!g_stop && (reported || !cli->pool_count)) {
+            if (pthread_cond_timedwait(&cli->pool_cv, &cli->pool_mu, &limit) != 0) break;
+        }
+        pthread_mutex_unlock(&cli->pool_mu);
     }
 
     pthread_mutex_lock(&cli->pool_mu);
@@ -3520,13 +3579,15 @@ static int run_proxy_client(cli_ctx_t *cli, uint16_t socks_port, uint16_t http_p
         nanosleep(&ts, NULL);
     }
 
+    /* Standalone CLI only. Detached relays can outlive the grace period.
+     * Never destroy their mutexes or domain sets while still in use. */
+    if (atomic_load(&g_active_conns) > 0) _Exit(0);
     dns_cache_clear();
     domain_set_free(&cli->ad_set);
     domain_set_free(&cli->ru_direct_set);
     domain_set_free(&cli->ai_set);
     pthread_cond_destroy(&cli->pool_cv);
     pthread_mutex_destroy(&cli->pool_mu);
-    pthread_mutex_destroy(&cli->cascade_mu);
     pthread_mutex_destroy(&cli->cfg_mu);
     return 0;
 }
@@ -3588,7 +3649,6 @@ int main(int argc, char **argv) {
             snprintf(cli.preferred_mobile_sni, sizeof(cli.preferred_mobile_sni), "%s", env_wsni);
         }
         snprintf(cli.active_sni, sizeof(cli.active_sni), "%.63s", cli.sni);
-        cli.mobile_sni_pinned = 0;
         cli.fast_open = 1;
         if (argc >= 13 && argv[12][0] && strcmp(argv[12], "-") != 0) {
             snprintf(cli.stats_file, sizeof(cli.stats_file), "%s", argv[12]);

@@ -6,10 +6,17 @@ IOS_DIR="$ROOT/ios-app"
 BUILD_DIR="$IOS_DIR/build"
 STAGE_DIR="$(mktemp -d /tmp/verge_ipa_stage.XXXXXX)"
 SIMPLE_STAGE="$(mktemp -d /tmp/verge_ipa_simple.XXXXXX)"
-trap 'rm -rf "$STAGE_DIR" "$SIMPLE_STAGE" "$BUILD_DIR/LaunchAssets.xcassets"' EXIT
+trap 'rm -rf "$STAGE_DIR" "$SIMPLE_STAGE" "$IOS_DIR/build/LaunchAssets.xcassets"' EXIT
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
 SWIFTC="$(xcrun --sdk iphoneos --find swiftc)"
 
+# --open creates redistributable archives without provisioning data.
+case "${1:-}" in
+    --open) OPEN_IPA=1 ;;
+    "") OPEN_IPA=0 ;;
+    *) echo "Usage: $0 [--open]" >&2; exit 2 ;;
+esac
+if [ "$OPEN_IPA" = 0 ]; then
 # Load live Verge crypto keys (override with VERGE_KEYS_FILE env var if desired)
 KEYS_FILE="${VERGE_KEYS_FILE:-$ROOT/secrets/verge_live_keys.env}"
 if [ -f "$KEYS_FILE" ]; then
@@ -33,12 +40,10 @@ if [ -z "$EFF_PSK" ] || [ -z "$EFF_SRV_PUB" ] || [ -z "$EFF_CLI_PRIV" ] || [ -z 
     exit 1
 fi
 
-# Ensure XCFrameworks exist
-if [ ! -f "$IOS_DIR/Frameworks/KestrelCore.xcframework/ios-arm64/libkestrel_ios.a" ] || \
-   [ ! -f "$IOS_DIR/Frameworks/HevTunnel.xcframework/ios-arm64/libhev-socks5-tunnel.a" ]; then
-    echo "==> Building missing XCFrameworks first..."
-    "$IOS_DIR/scripts/build_xcframework.sh"
 fi
+
+# Never silently ship a cached Kestrel built from older C sources.
+"$IOS_DIR/scripts/build_xcframework.sh" --core-only
 
 # Sync 3 Liquid Glass .icon bundles into ios-app/Resources/Icons if not already copied
 ICON_SRC="$ROOT/assets/icon-composer-kit"
@@ -122,6 +127,7 @@ for f in earth_geo.png earth_asia.png AppIcon_emerald.png AppIcon_cobalt.png App
     cp "$IOS_DIR/Resources/$f" "$APP_BUNDLE/$f"
 done
 
+if [ "$OPEN_IPA" = 0 ]; then
 cat > "$APP_BUNDLE/live_config.json" << JSON
 {
   "psk": "${EFF_PSK}",
@@ -133,6 +139,7 @@ cat > "$APP_BUNDLE/live_config.json" << JSON
   "access_key_sha256": "${EFF_ACCESS_KEY_SHA256}"
 }
 JSON
+fi
 
 echo "==> [2/5] Compiling VergePacketTunnel.appex (arm64-apple-ios17.0 + KestrelCore + HevTunnel)"
 "$SWIFTC" \
@@ -201,12 +208,14 @@ echo "==> [4/5] Compiling Main App: Verge (SwiftUI arm64-apple-ios17.0)"
     -framework ActivityKit \
     -framework WidgetKit \
     -framework AppIntents \
+    -framework AVFoundation \
     "$IOS_DIR/Sources/Shared/VergeSharedConfig.swift" \
     "$IOS_DIR/Sources/Shared/VergeActivityAttributes.swift" \
     "$IOS_DIR/Sources/Shared/LocalizationAndTheme_iOS.swift" \
     "$IOS_DIR/Sources/Shared/FlagViews.swift" \
     "$IOS_DIR/Sources/Shared/MotionViews_iOS.swift" \
     "$IOS_DIR/Sources/App/VergeIOSEngine.swift" \
+    "$IOS_DIR/Sources/App/QRScannerView_iOS.swift" \
     "$IOS_DIR/Sources/App/SpeedTestView_iOS.swift" \
     "$IOS_DIR/Sources/App/ProxyAndLocationSheets_iOS.swift" \
     "$IOS_DIR/Sources/App/ContentView_iOS.swift" \
@@ -223,6 +232,11 @@ codesign --force --sign - --entitlements "$IOS_DIR/Config/VergeWidgets.entitleme
 codesign --force --sign - --entitlements "$IOS_DIR/Config/Verge.entitlements" "$APP_BUNDLE"
 
 # Package 1: Full IPA (VPN + Dynamic Island Live Activity + Widgets + Control Center)
+if [ "$OPEN_IPA" = 1 ]; then
+    test ! -e "$APP_BUNDLE/live_config.json"
+    BUILD_DIR="$BUILD_DIR/open"
+    mkdir -p "$BUILD_DIR"
+fi
 APP_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$IOS_DIR/Config/App-Info.plist")"
 rm -f "$BUILD_DIR/Verge-iOS.ipa" "$BUILD_DIR/Verge-iOS-${APP_VER}.ipa"
 (cd "$STAGE_DIR" && zip -qr -9 "$BUILD_DIR/Verge-iOS.ipa" Payload)

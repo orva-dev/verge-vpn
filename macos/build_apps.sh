@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MACOS_DIR="$ROOT/macos"
 CORE_DIR="$ROOT/core"
-BUILD_DIR="$ROOT/build"
+BUILD_DIR="${VERGE_BUILD_DIR:-$ROOT/build}"
 
 PROMO_ONLY=0
 LIVE_ONLY=0
@@ -36,7 +36,7 @@ fi
 
 # Load live secrets from external file (VERGE_KEYS_FILE or local gitignored secrets/verge_live_keys.env)
 KEYS_FILE="${VERGE_KEYS_FILE:-$ROOT/secrets/verge_live_keys.env}"
-if [ "$PROMO_ONLY" != "1" ] && [ -f "$KEYS_FILE" ]; then
+if [ "$PROMO_ONLY" != "1" ] && [ "$OPEN_LIVE" != "1" ] && [ -f "$KEYS_FILE" ]; then
     # shellcheck disable=SC1090
     source "$KEYS_FILE"
 fi
@@ -160,6 +160,8 @@ JSON
         "$MACOS_DIR/Sources/MenuBarView.swift" \
         "$MACOS_DIR/Sources/LocalizationAndTheme.swift" \
         "$MACOS_DIR/Sources/FlagViews.swift" \
+        "$MACOS_DIR/Sources/EngineUpdates.swift" \
+        "$MACOS_DIR/Sources/TunnelHealth.swift" \
         "$MACOS_DIR/Sources/KestrelEngine.swift" \
         "$MACOS_DIR/Sources/MotionViews.swift" \
         "$MACOS_DIR/Sources/ContentView.swift" \

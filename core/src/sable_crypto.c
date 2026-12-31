@@ -5,7 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#if defined(__linux__)
+#if defined(__linux__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 28)
 #include <sys/random.h>
 #endif
 
@@ -40,7 +40,7 @@ int sable_ct_is_zero(const uint8_t *buf, size_t len) {
 
 int sable_random_bytes(uint8_t *out, size_t len) {
     size_t off = 0;
-#if defined(__linux__)
+#if defined(__linux__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 28)
     while (off < len) {
         ssize_t n = getrandom(out + off, len - off, 0);
         if (n < 0) {

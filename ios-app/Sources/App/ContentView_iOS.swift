@@ -74,21 +74,6 @@ struct ContentView_iOS: View {
                 .animation(.easeOut(duration: 0.24), value: engine.isActivated)
                 .allowsHitTesting(false)
 
-            // Kept mounted when activated (pauses TimelineView when off Home) -> zero flicker on tab switch!
-            if engine.isActivated {
-                EarthRouteArcView(
-                    originPoint: engine.originRegion.mapPoint(for: engine.activeGlobeProjection),
-                    destPoint: engine.selectedNode.mapPoint(for: engine.activeGlobeProjection),
-                    originLabel: "\(engine.l10n.originPrefix) · \(engine.originRegion.title(engine.language))",
-                    destLabel: engine.selectedNode.country(engine.language),
-                    state: engine.state,
-                    theme: engine.theme,
-                    reduceMotion: reduceMotion,
-                    isVisible: activeTab == .home
-                )
-                .ignoresSafeArea()
-            }
-
             if !engine.isActivated {
                 if engine.showCelebration {
                     celebrationView
@@ -138,6 +123,11 @@ struct ContentView_iOS: View {
                 .environmentObject(engine)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .preferredColorScheme(.dark)
+        }
+        .fullScreenCover(isPresented: $engine.showQRScannerSheet) {
+            QRScannerSheet_iOS()
+                .environmentObject(engine)
                 .preferredColorScheme(.dark)
         }
     }
@@ -276,6 +266,26 @@ struct ContentView_iOS: View {
                                 .autocorrectionDisabled()
                                 .submitLabel(.go)
                                 .onSubmit { tryActivateKey() }
+
+                            Button {
+                                engine.hapticSelection()
+                                engine.showQRScannerSheet = true
+                            } label: {
+                                Image(systemName: "qrcode.viewfinder")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(engine.theme.accentLight)
+                                    .frame(width: 36, height: 36)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(VergePalette.controlHover)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .strokeBorder(VergePalette.hairline, lineWidth: 1)
+                                            )
+                                    )
+                            }
+                            .buttonStyle(TactileScaleStyle())
+                            .accessibilityLabel(l.qrTitle)
 
                             Button {
                                 if let clip = UIPasteboard.general.string {
@@ -477,22 +487,23 @@ struct ContentView_iOS: View {
             let compact = geo.size.height < 760
             VStack(spacing: 0) {
                 // Fixed-height top status + interactive badges slot (64pt -> zero vertical jump!)
-                VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        LiveStatusDot(
-                            color: statusDotColor,
-                            pulsing: engine.state != .disconnected,
-                            reduceMotion: reduceMotion
-                        )
-                        Text(statusTitle)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(VergePalette.textPrimary)
-                            .contentTransition(.opacity)
-                    }
-                    .frame(height: 22)
+                ZStack {
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            LiveStatusDot(
+                                color: statusDotColor,
+                                pulsing: engine.state != .disconnected,
+                                reduceMotion: reduceMotion
+                            )
+                            Text(statusTitle)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(VergePalette.textPrimary)
+                                .contentTransition(.opacity)
+                        }
+                        .frame(height: 22)
 
-                    // Fixed-height badge rail (never pushes timer or Connect button!)
-                    HStack(spacing: 6) {
+                        // Fixed-height badge rail (never pushes timer or Connect button!)
+                        HStack(spacing: 6) {
                         if engine.state == .connected {
                             Button {
                                 engine.hapticSelection()
@@ -524,6 +535,31 @@ struct ContentView_iOS: View {
                         }
                     }
                     .frame(height: 28)
+                    }
+
+                    HStack {
+                        Spacer()
+                        Button {
+                            engine.hapticSelection()
+                            engine.showQRScannerSheet = true
+                        } label: {
+                            Image(systemName: "qrcode.viewfinder")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(VergePalette.textSecondary)
+                                .frame(width: 40, height: 40)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(VergePalette.controlFill)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .strokeBorder(VergePalette.hairline, lineWidth: 1)
+                                        )
+                                )
+                        }
+                        .buttonStyle(TactileScaleStyle())
+                        .accessibilityLabel(l.qrTitle)
+                    }
+                    .padding(.horizontal, 16)
                 }
                 .frame(height: 58, alignment: .top)
                 .padding(.top, compact ? 12 : 16)
@@ -1292,6 +1328,61 @@ struct ContentView_iOS: View {
                             .buttonStyle(TactileScaleStyle())
                         }
                     }
+                }
+                .padding(16)
+                .background(cardBackground)
+
+                // Android TV QR Pairing
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "tv")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(engine.theme.accentLight)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(engine.theme.accentDark.opacity(0.30))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(engine.theme.accentLight.opacity(0.32), lineWidth: 1)
+                                    )
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(l.tvCardTitle)
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundColor(VergePalette.textPrimary)
+                            Text(l.tvCardDesc)
+                                .font(.system(size: 12.5))
+                                .foregroundColor(VergePalette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    Button {
+                        engine.hapticImpact(.light)
+                        engine.showQRScannerSheet = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "qrcode.viewfinder")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text(l.tvScanBtn)
+                                .font(.system(size: 14.5, weight: .semibold))
+                        }
+                        .foregroundColor(engine.theme.buttonForeground)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [engine.theme.buttonTop, engine.theme.buttonBottom],
+                                        startPoint: .top, endPoint: .bottom
+                                    )
+                                )
+                        )
+                    }
+                    .buttonStyle(TactileScaleStyle())
                 }
                 .padding(16)
                 .background(cardBackground)

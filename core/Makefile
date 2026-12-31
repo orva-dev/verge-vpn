@@ -9,7 +9,7 @@ SRCS_SABLED  = $(SRCS_CORE) src/main.c
 SRCS_KESTREL = $(SRCS_CORE) src/kestrel_proxy.c
 SRCS_TEST    = tests/test_sable.c src/sable_crypto.c src/sable_proto.c src/sable_cfg.c
 
-.PHONY: all host clean test test-san ubuntu-x86_64 kestrel-proxy-linux-x86_64 openwrt-mips
+.PHONY: all host clean test test-san test-transport ubuntu-x86_64 kestrel-proxy-linux-x86_64 openwrt-mips
 
 all: host
 
@@ -30,6 +30,9 @@ test: $(SRCS_TEST) $(HDRS_CORE)
 	$(CC) -std=c99 -Wall -Wextra -Werror -O2 -pthread -Isrc -o test_kestrel tests/test_kestrel.c $(SRCS_CORE)
 	./test_kestrel
 	rm -f test_kestrel
+
+test-transport: kestrel-proxy
+	python3 tests/test_transport.py
 
 test-san: $(SRCS_TEST) $(SRCS_KESTREL)
 	$(CC) -std=c99 -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer \

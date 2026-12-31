@@ -275,8 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func quitApp() {
         isQuitting = true
-        engine?.cleanupOnExit()
-        NSApp.terminate(nil)
+        NSApp.terminate(nil) // applicationWillTerminate owns cleanup.
     }
 
     func showMainWindow() {

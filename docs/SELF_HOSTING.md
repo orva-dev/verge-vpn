@@ -10,7 +10,7 @@ Verge follows a **your server, your keys, zero middlemen** model. You can deploy
 
 1. **Any Ubuntu 22.04 or 24.04 LTS VPS** (1 vCPU, 512 MB RAM is plenty — typically \$3–5/mo).
 2. **TCP port `443` open** in your VPS firewall.
-3. **Pre-built macOS app** from [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases) (`Verge-2.0-macOS-arm64.dmg`).
+3. **Pre-built macOS app** from [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases) (`Verge-2.1.1-macOS-arm64.dmg`).
 
 ---
 
@@ -19,7 +19,7 @@ Verge follows a **your server, your keys, zero middlemen** model. You can deploy
 SSH into your server (`ssh root@YOUR_SERVER_IP`) and run:
 
 ```bash
-git clone --branch v2.0 https://github.com/orva-dev/verge-vpn.git
+git clone --branch v2.1.1 https://github.com/orva-dev/verge-vpn.git
 cd verge-vpn
 sudo ./server/deploy.sh
 ```
@@ -37,7 +37,7 @@ Copy the `verge://...` link from your terminal.
 
 ## Step 2. Connect from macOS (No Xcode Required)
 
-1. Download **`Verge-2.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases).
+1. Download **`Verge-2.1.1-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases).
 2. Open the `.dmg` and drag **Verge** into **Applications**.
 3. First launch (unsigned open-source build):
    ```bash

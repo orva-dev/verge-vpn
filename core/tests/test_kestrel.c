@@ -4,6 +4,30 @@
 #include <assert.h>
 
 int main(void) {
+#if defined(__APPLE__) && !defined(KESTREL_IOS_EMBEDDED)
+    struct rlimit before, after;
+    assert(getrlimit(RLIMIT_NOFILE, &before) == 0);
+    if (before.rlim_max >= 2 * KESTREL_MAX_CONNS + KESTREL_POOL_SIZE + 64) {
+        struct rlimit restricted = before;
+        restricted.rlim_cur = 256;
+        assert(setrlimit(RLIMIT_NOFILE, &restricted) == 0);
+        reserve_client_descriptors();
+        assert(getrlimit(RLIMIT_NOFILE, &after) == 0);
+        assert(after.rlim_cur >= 2 * KESTREL_MAX_CONNS + KESTREL_POOL_SIZE);
+        assert(after.rlim_max == before.rlim_max);
+        assert(setrlimit(RLIMIT_NOFILE, &before) == 0);
+    }
+    int transport = socket(AF_INET, SOCK_STREAM, 0);
+    assert(transport >= 0);
+    tune_tcp(transport, 1);
+    int actual = 0;
+    socklen_t len = sizeof(actual);
+    assert(getsockopt(transport, SOL_SOCKET, SO_RCVBUF, &actual, &len) == 0);
+    assert(actual > 1024 * 1024);
+    assert(getsockopt(transport, SOL_SOCKET, SO_SNDBUF, &actual, &len) == 0);
+    assert(actual > 1024 * 1024);
+    close(transport);
+#endif
     int pair[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
     int size = 65536;
