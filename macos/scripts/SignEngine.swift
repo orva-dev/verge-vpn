@@ -19,20 +19,20 @@ struct SignEngine {
         guard binary.lastPathComponent == "kestrel-proxy", fm.isExecutableFile(atPath: binary.path)
         else { fatalError("Expected a Kestrel executable") }
         try fm.createDirectory(at: out, withIntermediateDirectories: true)
-        let key: Curve25519.Signing.PrivateKey
+        let signer: Curve25519.Signing.PrivateKey
         if fm.fileExists(atPath: keys.path) {
-            key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(contentsOf: keyPath))
+            signer = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(contentsOf: keyPath))
         } else {
             try fm.createDirectory(at: keys, withIntermediateDirectories: false)
-            key = Curve25519.Signing.PrivateKey()
-            try key.rawRepresentation.write(to: keyPath, options: .withoutOverwriting)
+            signer = Curve25519.Signing.PrivateKey()
+            try signer.rawRepresentation.write(to: keyPath, options: .withoutOverwriting)
         }
         let release = EngineRelease(platform: EngineRelease.target, revision: revision,
                                     executable: try Data(contentsOf: binary))
-        let signed = try release.signed(by: key)
-        guard EngineRelease.verified(signed, key: key.publicKey)?.executable == release.executable
+        let signed = try release.signed(by: signer)
+        guard EngineRelease.verified(signed, key: signer.publicKey)?.executable == release.executable
         else { fatalError("Invalid package") }
         try signed.write(to: out.appending(path: EngineRelease.target + ".signed"), options: .atomic)
-        try key.publicKey.rawRepresentation.write(to: out.appending(path: "public.bin"), options: .atomic)
+        try signer.publicKey.rawRepresentation.write(to: out.appending(path: "public.bin"), options: .atomic)
     }
 }
