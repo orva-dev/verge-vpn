@@ -1,29 +1,8 @@
-<p align="center">
-  <img src="assets/readme-hero.png" alt="Verge - Zero-dependency C99 Encrypted Tunnel Stack" width="100%" />
-</p>
+![Verge](assets/Cover-en.jpg)
 
-<p align="center">
-  <a href="README.md"><img src="https://img.shields.io/badge/Language-English-29B368?style=for-the-badge" alt="English" /></a>
-  <a href="README.ru.md"><img src="https://img.shields.io/badge/Язык-Русский-1C2824?style=for-the-badge" alt="Русская версия" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-2589F5?style=for-the-badge" alt="Apache-2.0 License" /></a>
-  <a href="https://github.com/orva-dev/verge-vpn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/orva-dev/verge-vpn/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
-  <a href="https://github.com/orva-dev/verge-vpn/releases"><img src="https://img.shields.io/github/v/release/orva-dev/verge-vpn?style=for-the-badge&color=E09B24" alt="Latest Release" /></a>
-</p>
+English · [Русский](README.ru.md) · [Download](https://github.com/orva-dev/verge-vpn/releases/latest)
 
-<p align="center">
-  <strong>Verge</strong> is an open-source, zero-dependency C99 encrypted tunnel stack (<strong>SABLE v1</strong> + <strong>Kestrel v6</strong>)<br/>
-  paired with native <strong>macOS</strong> and <strong>iOS</strong> clients, hardened VPS deployment, and <strong>OpenWrt</strong> router support.
-</p>
-
-<p align="center">
-  <a href="#connect-your-own-server-3-minutes"><strong>3-Min Setup (verge://)</strong></a> &nbsp;·&nbsp;
-  <a href="#highlights">Highlights</a> &nbsp;·&nbsp;
-  <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
-  <a href="#liquid-glass-themes">Themes &amp; DMG</a> &nbsp;·&nbsp;
-  <a href="#quick-start">Build from Source</a> &nbsp;·&nbsp;
-  <a href="#benchmarks--footprint">Benchmarks</a> &nbsp;·&nbsp;
-  <a href="#documentation">Docs</a>
-</p>
+Verge connects your Mac or iPhone to a server you control through an encrypted tunnel. Set up the server, then import its verge:// link in the app. The repository also includes instructions for OpenWrt.
 
 **Developers** · [Bot & Mini App](README_BOT.md) · [Node provisioning](infra/DEPLOY_MONETIZATION.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
@@ -119,7 +98,7 @@ make -C core test-san
 
 ### 2. Build the macOS App & Retina DMG Installer (Zero Secrets Required)
 
-Anyone can compile and test the full macOS UI immediately via **Verge Promo** (demo access key: `VRG-DEMO-2026-KEY1`):
+Build Verge Promo to try the macOS interface offline.
 
 ```bash
 ./macos/build_apps.sh --promo-only

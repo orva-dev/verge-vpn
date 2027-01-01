@@ -1,29 +1,8 @@
-<p align="center">
-  <img src="assets/readme-hero-ru.png" alt="Verge - Шифрованный C99-туннель без внешних зависимостей" width="100%" />
-</p>
+![Verge](assets/Cover-ru.jpg)
 
-<p align="center">
-  <a href="README.md"><img src="https://img.shields.io/badge/Language-English-1C2824?style=for-the-badge" alt="English Version" /></a>
-  <a href="README.ru.md"><img src="https://img.shields.io/badge/Язык-Русский-29B368?style=for-the-badge" alt="Русская версия" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/Лицензия-Apache_2.0-2589F5?style=for-the-badge" alt="Лицензия Apache-2.0" /></a>
-  <a href="https://github.com/orva-dev/verge-vpn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/orva-dev/verge-vpn/ci.yml?branch=main&style=for-the-badge&label=CI" alt="Статус CI" /></a>
-  <a href="https://github.com/orva-dev/verge-vpn/releases"><img src="https://img.shields.io/github/v/release/orva-dev/verge-vpn?style=for-the-badge&color=E09B24&label=Релиз" alt="Последний релиз" /></a>
-</p>
+[English](README.md) · Русский · [Скачать](https://github.com/orva-dev/verge-vpn/releases/latest)
 
-<p align="center">
-  <strong>Verge</strong> - открытый шифрованный туннельный стек на чистом C99 без внешних зависимостей (<strong>SABLE v1</strong> + <strong>Kestrel v6</strong>)<br/>
-  с нативными клиентами для <strong>macOS</strong> и <strong>iOS</strong>, безопасным деплоем на VPS и поддержкой роутеров <strong>OpenWrt</strong>.
-</p>
-
-<p align="center">
-  <a href="#подключите-свой-сервер-за-3-минуты"><strong>Свой сервер за 3 мин (verge://)</strong></a> &nbsp;·&nbsp;
-  <a href="#ключевые-возможности">Возможности</a> &nbsp;·&nbsp;
-  <a href="#архитектура">Архитектура</a> &nbsp;·&nbsp;
-  <a href="#темы-liquid-glass-и-dmg">Темы и DMG</a> &nbsp;·&nbsp;
-  <a href="#быстрый-старт">Сборка</a> &nbsp;·&nbsp;
-  <a href="#бенчмарки-и-характеристики">Бенчмарки</a> &nbsp;·&nbsp;
-  <a href="#документация">Документация</a>
-</p>
+Verge подключает Mac и iPhone к твоему серверу через зашифрованный туннель. Настрой сервер и импортируй ссылку verge:// в приложение. В репозитории есть инструкция для OpenWrt.
 
 **Для разработчиков** · [Бот и Mini App](README_BOT.md) · [Управление узлами](infra/DEPLOY_MONETIZATION.md) · [Проверки перед PR](CONTRIBUTING.md) · [Безопасность](SECURITY.md)
 
@@ -119,7 +98,7 @@ make -C core test-san
 
 ### 2. Сборка приложения macOS и Retina DMG (без приватных ключей)
 
-Оценить полный интерфейс можно за минуту через демо-сборку **Verge Promo** (демо-ключ доступа: `VRG-DEMO-2026-KEY1`):
+Чтобы посмотреть интерфейс macOS без подключения к серверу, собери Verge Promo.
 
 ```bash
 ./macos/build_apps.sh --promo-only
