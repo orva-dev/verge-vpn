@@ -2,6 +2,7 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
 
@@ -9,7 +10,34 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'Release macOS v2.1.2 [publish]')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        run: |
+          version=$(python3 -c 'import plistlib; print(plistlib.load(open("macos/Info.plist","rb"))["CFBundleShortVersionString"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          else
+            test "$version" = 2.1.2
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - name: Scan history with redacted output
+        run: docker run --rm -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo -v "$PWD:/repo:ro" -w /repo ghcr.io/gitleaks/gitleaks:v8.24.3 git --redact --log-opts="--all" .
+      - run: make -C core host test test-transport
+
   build-macos:
+    needs: verify
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
     name: Build macOS DMG (arm64)
     runs-on: macos-15
     steps:
@@ -23,6 +51,9 @@ jobs:
           chmod +x macos/build_apps.sh scripts/fetch_hev_tunnel.sh
           ./scripts/fetch_hev_tunnel.sh
           ./macos/build_apps.sh --open-live
+          for binary in kestrel-proxy verge-tun-daemon hev-socks5-tunnel; do
+            test -x "build/Verge.app/Contents/Resources/$binary"
+          done
           test -z "$(find build -name live_config.json -print -quit)"
 
       - name: Optional Developer ID Codesign
@@ -38,9 +69,10 @@ jobs:
             exit 0
           fi
           KEYCHAIN="$RUNNER_TEMP/verge-signing.keychain-db"
-          security create-keychain -p "temp-pass" "$KEYCHAIN"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 32)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "temp-pass" "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           echo "$APPLE_DEV_ID_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security import "$RUNNER_TEMP/cert.p12" -P "${APPLE_DEV_ID_PASSWORD:-}" -A -t cert -f pkcs12 -k "$KEYCHAIN"
           security list-keychains -d user -s "$KEYCHAIN"
@@ -58,7 +90,7 @@ jobs:
         run: |
           mkdir -p dist
           chmod +x macos/create_dmg.sh
-          TAG="${GITHUB_REF_NAME:-v1.3.0}"
+          codesign --verify --deep --strict build/Verge.app
           notarize_dmg() {
             local DMG_PATH="$1"
             if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
@@ -74,7 +106,7 @@ jobs:
             ./macos/create_dmg.sh "build/Verge.app" "dist/Verge-${TAG#v}-macOS-arm64.dmg" "Verge" "${TAG}"
             notarize_dmg "dist/Verge-${TAG#v}-macOS-arm64.dmg"
           fi
-          ls -lh dist/
+          hdiutil verify "dist/Verge-${TAG#v}-macOS-arm64.dmg"
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
@@ -86,7 +118,7 @@ jobs:
     permissions:
       contents: write
     name: Publish GitHub Release
-    needs: [ build-macos ]
+    needs: [ verify, build-macos ]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
@@ -96,7 +128,15 @@ jobs:
           merge-multiple: true
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: release-files/*.dmg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          file="release-files/Verge-${TAG#v}-macOS-arm64.dmg"
+          test -s "$file"
+          digest=$(sha256sum "$file" | cut -d' ' -f1)
+          printf 'macOS 14+ · Apple Silicon\n\nImport your own Verge profile on first launch. No server credentials are included.\n\nSHA-256: `%s`\n' "$digest" > notes.md
+          if [[ "$TAG" == v2.1.2 ]]; then
+            printf '\nImproves recovery when connections stall and fixes explicit proxy precedence for split routes.\n' >> notes.md
+          fi
+          gh release create "$TAG" "$file" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Verge ${TAG#v} for macOS" --notes-file notes.md

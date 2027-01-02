@@ -10,7 +10,7 @@ Verge работает по принципу **«твой сервер - тво�
 
 1. **Любой VPS на Ubuntu 22.04 или 24.04 LTS** (1 vCPU, 512 МБ RAM - хватит с огромным запасом, обычно \$3–5/мес в США, Нидерландах, Германии или Финляндии).
 2. **Открытый порт `TCP 443`** в фаерволе провайдера (в большинстве VPS он уже открыт).
-3. **Готовое приложение Verge для macOS** из раздела [Releases](https://github.com/orva-dev/verge-vpn/releases) (`Verge-2.1.1-macOS-arm64.dmg`).
+3. **Готовое приложение Verge для macOS** из раздела [Releases](https://github.com/orva-dev/verge-vpn/releases) (`Verge-2.1.2-macOS-arm64.dmg`).
 
 ---
 
@@ -19,7 +19,7 @@ Verge работает по принципу **«твой сервер - тво�
 Подключитесь к вашему серверу по SSH (`ssh root@YOUR_SERVER_IP`) и выполните:
 
 ```bash
-git clone --branch v2.1.1 https://github.com/orva-dev/verge-vpn.git
+git clone --branch v2.1.2 https://github.com/orva-dev/verge-vpn.git
 cd verge-vpn
 sudo ./server/deploy.sh
 ```
@@ -37,7 +37,7 @@ sudo ./server/deploy.sh
 
 ## Шаг 2. Подключение на Mac (без Xcode и компиляции)
 
-1. Скачайте **`Verge-2.1.1-macOS-arm64.dmg`** со страницы [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases).
+1. Скачайте **`Verge-2.1.2-macOS-arm64.dmg`** со страницы [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases).
 2. Откройте `.dmg` и перетащите **Verge** в папку **Applications**.
 3. Первый запуск (сборка Open Source без платной подписи Apple Developer ID):
    ```bash

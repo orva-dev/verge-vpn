@@ -75,3 +75,18 @@ core/test_kestrel*
 *.aab
 *.jks
 *-key.png
+
+# Local exports and credentials
+*.p7b
+*.jwk
+*.session
+*.session-journal
+*.ovpn
+*.keychain-db
+*.credentials.json
+**/auth.json
+**/id_ed25519
+**/id_rsa
+**/.netrc
+**/.npmrc
+**/.DS_Store
