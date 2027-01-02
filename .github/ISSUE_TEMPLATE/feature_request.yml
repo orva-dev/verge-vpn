@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an improvement to Verge.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use SECURITY.md for vulnerabilities. Omit keys, QR codes, addresses, profiles and raw logs.
+  - type: textarea
+    id: field_0
+    attributes:
+      label: "What are you trying to do?"
+    validations:
+      required: true
+  - type: textarea
+    id: field_1
+    attributes:
+      label: "What would a successful change look like?"
+    validations:
+      required: true

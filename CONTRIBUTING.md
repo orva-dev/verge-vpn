@@ -6,10 +6,12 @@ Start from a clean checkout of `main`. Keep a change focused on one component an
 
 | Component | Commands from the repository root |
 | --- | --- |
-| C99 core on Linux or macOS | `make -C core host test test-san` |
+| C99 core on Linux or macOS | `make -C core host test test-transport test-san` |
 | Bot, API and provisioning with Python 3.12 | `python3 -m venv .venv` then `.venv/bin/python -m pip install -r requirements.txt` and `.venv/bin/python -m pytest -q` |
 | Mini App with Node.js 22 | `npm --prefix webapp ci` then `npm --prefix webapp run build` |
 | macOS with Xcode | `./macos/build_apps.sh --promo-only` |
+
+See [transport verification](docs/VERIFICATION.md) for the delay matrix and field definitions.
 
 ## Before opening a pull request
 

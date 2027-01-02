@@ -25,6 +25,10 @@ jobs:
       - name: Run AddressSanitizer & UndefinedBehaviorSanitizer
         run: make -C core test-san
 
+      - name: Exercise stalled connections and recovery
+        timeout-minutes: 3
+        run: make -C core test-transport
+
       - name: Verify shell script syntax
         run: |
           bash -n server/deploy.sh

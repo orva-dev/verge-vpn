@@ -66,7 +66,7 @@
 #else
 #define KESTREL_BATCH_CHUNKS   4
 #define KESTREL_POOL_SIZE      10
-#define KESTREL_POOL_WORKERS   3
+#define KESTREL_POOL_WORKERS   4
 #define KESTREL_MAX_CONNS      512
 #define KESTREL_STACK_RELAY    (128 * 1024)
 #define KESTREL_STACK_WORKER   (256 * 1024)
@@ -1963,6 +1963,9 @@ typedef struct {
     uint64_t           route_epoch;
     unsigned           route_index;
     int                route_ready;
+    unsigned           foreground_dials;
+    unsigned           dial_window;
+    unsigned           clean_dials;
     char               active_sni[64];
     char               preferred_mobile_sni[64];
     custom_proxy_cfg_t custom_proxy;
@@ -2201,9 +2204,15 @@ static void cli_init_builtin_domains(cli_ctx_t *cli, const char *adblock_file) {
     }
 }
 
-static int is_direct_domain(const cli_ctx_t *cli, const char *host) {
+static int is_direct_domain(cli_ctx_t *cli, const char *host) {
     if (is_client_local_direct_host(host)) return 1;
     if (!atomic_load(&cli->split_ru)) return 0;
+    pthread_mutex_lock(&cli->cfg_mu);
+    int mode = cli->custom_proxy.mode;
+    pthread_mutex_unlock(&cli->cfg_mu);
+    /* Explicit proxy policy takes precedence over public split routes. */
+    if (mode == CUSTOM_PROXY_ALL ||
+        (mode == CUSTOM_PROXY_AI && domain_set_match(&cli->ai_set, host))) return 0;
 
     size_t n = strlen(host);
     while (n > 0 && host[n - 1] == '.') n--;
@@ -2340,6 +2349,19 @@ static int open_verge_raw_tunnel_once(const cli_ctx_t *cli, const char *sni,
     return 0;
 }
 
+/* Called under cfg_mu. Limit new dials without disturbing active streams. */
+static void observe_dial(cli_ctx_t *cli, int success) {
+    unsigned window = cli->dial_window ? cli->dial_window : 4;
+    if (!success) {
+        window = window > 2 ? window / 2 : 1;
+        cli->clean_dials = 0;
+    } else if (++cli->clean_dials >= 2) {
+        if (window < 8) window++;
+        cli->clean_dials = 0;
+    }
+    cli->dial_window = window;
+}
+
 /* Select the existing transport profile under cfg_mu. All network I/O is
  * outside the lock. A late timeout cannot invalidate a newer success. */
 static int open_verge_raw_tunnel(cli_ctx_t *cli, kestrel_stream_t *ks_out, int background) {
@@ -2391,6 +2413,7 @@ static int open_verge_raw_tunnel(cli_ctx_t *cli, kestrel_stream_t *ks_out, int b
 
     int rc = open_verge_raw_tunnel_once(cli, host, fragment, timeout, ks_out);
     pthread_mutex_lock(&cli->cfg_mu);
+    observe_dial(cli, rc == 0);
     if (rc == 0) cli->dial_ok++;
     else {
         cli->dial_fail++;
@@ -2490,7 +2513,7 @@ static void *pool_maintainer_thread(void *arg) {
             }
         }
         cli->pool_count = write_idx;
-        /* Count reservations as well as established sockets: all three
+        /* Count reservations as well as established sockets: all four
          * desktop workers can observe the same last free slot. */
         int need = 4 + cli->demand - cli->pool_count - cli->pool_opening;
         int stagger = !cli->first_ready_ms && !fail_streak ? 50 * cli->pool_opening : 0;
@@ -2543,14 +2566,24 @@ static int acquire_stream(cli_ctx_t *cli, kestrel_stream_t *ks) {
     cli->pool_misses++;
     pthread_mutex_unlock(&cli->pool_mu);
     uint64_t deadline = sable_now_ms() + 4500;
+    int attempted = 0;
     for (;;) {
         if (g_stop || sable_now_ms() >= deadline) return -1;
         pthread_mutex_lock(&cli->cfg_mu);
-        int ready = cli->route_ready;
+        unsigned window = cli->dial_window ? cli->dial_window : 4;
+        int ready = !attempted && cli->route_ready && cli->foreground_dials < window;
+        if (ready) cli->foreground_dials++;
         pthread_mutex_unlock(&cli->cfg_mu);
         if (ready) {
-            if (open_verge_raw_tunnel(cli, ks, 0) == 0) return 0;
-            return pool_pop(cli, ks) == 0 ? 1 : -1;
+            attempted = 1;
+            int result = open_verge_raw_tunnel(cli, ks, 0);
+            pthread_mutex_lock(&cli->cfg_mu);
+            cli->foreground_dials--;
+            pthread_mutex_unlock(&cli->cfg_mu);
+            pthread_mutex_lock(&cli->pool_mu);
+            pthread_cond_broadcast(&cli->pool_cv);
+            pthread_mutex_unlock(&cli->pool_mu);
+            if (result == 0) return 0;
         }
         struct timespec limit = after_ms(100);
         pthread_mutex_lock(&cli->pool_mu);

@@ -1,0 +1,25 @@
+name: Bug report
+description: Report a reproducible problem with Verge.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use SECURITY.md for vulnerabilities. Omit keys, QR codes, addresses, profiles and raw logs.
+  - type: textarea
+    id: field_0
+    attributes:
+      label: "Version or commit and operating system"
+    validations:
+      required: true
+  - type: textarea
+    id: field_1
+    attributes:
+      label: "Steps to reproduce with synthetic data"
+    validations:
+      required: true
+  - type: textarea
+    id: field_2
+    attributes:
+      label: "Expected and actual behavior"
+    validations:
+      required: true

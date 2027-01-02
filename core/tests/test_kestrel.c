@@ -4,6 +4,23 @@
 #include <assert.h>
 
 int main(void) {
+    static cli_ctx_t policy;
+    pthread_mutex_init(&policy.cfg_mu, NULL);
+    atomic_store(&policy.split_ru, 1);
+    policy.custom_proxy.mode = CUSTOM_PROXY_ALL;
+    assert(!is_direct_domain(&policy, "example.ru"));
+    assert(is_direct_domain(&policy, "127.0.0.1"));
+    policy.custom_proxy.mode = CUSTOM_PROXY_OFF;
+    assert(is_direct_domain(&policy, "example.ru"));
+    for (int i = 0; i < 20; i++) observe_dial(&policy, 1);
+    assert(policy.dial_window == 8);
+    for (int i = 0; i < 20; i++) observe_dial(&policy, 0);
+    assert(policy.dial_window == 1);
+    observe_dial(&policy, 1);
+    observe_dial(&policy, 1);
+    assert(policy.dial_window == 2);
+    pthread_mutex_destroy(&policy.cfg_mu);
+    puts("[PASS] Proxy precedence, dial window bounds and recovery");
 #if defined(__APPLE__) && !defined(KESTREL_IOS_EMBEDDED)
     struct rlimit before, after;
     assert(getrlimit(RLIMIT_NOFILE, &before) == 0);

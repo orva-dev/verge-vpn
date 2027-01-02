@@ -69,3 +69,9 @@ core/test_kestrel*
 **/clients.conf
 **/reserved.conf
 /docs/prompts/
+
+# Personal device builds and signing material
+*.apk
+*.aab
+*.jks
+*-key.png

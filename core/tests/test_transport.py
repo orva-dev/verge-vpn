@@ -140,7 +140,7 @@ async def run(args, folder, stalled):
                 snapshot = json.loads(stats.read_text())
                 assert 0 < snapshot["first_ready_ms"] <= ready + 10
                 assert snapshot["handshakes_ok"] >= 1
-                bound = 4300 if stalled == 3 else 1400
+                bound = 1400  # A fourth worker must make progress even with three stalled dials.
                 # OS first-launch inspection can delay exec before main().
                 assert snapshot["first_ready_ms"] < bound + args.delay, "head-of-line blocking"
                 assert response - ready < 1000, "ready pool did not serve the request"
