@@ -1,0 +1,22 @@
+name: Release integrity
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - scripts/check_releases.py
+      - .github/workflows/release-integrity.yml
+permissions:
+  contents: read
+jobs:
+  downloads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check every stable DMG against GitHub asset metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_releases.py
