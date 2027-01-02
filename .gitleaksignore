@@ -1,0 +1,2 @@
+# Historical Swift type declaration only: let key: Curve25519.Signing.PrivateKey
+1c9327e3c3d9fda6bfa60e950c7fbb145746637e:macos/scripts/SignEngine.swift:generic-api-key:22
