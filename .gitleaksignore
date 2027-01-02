@@ -1,2 +1,3 @@
-# Historical Swift type declaration only: let key: Curve25519.Signing.PrivateKey
+# Swift variable type annotation and its former explanatory comment
 1c9327e3c3d9fda6bfa60e950c7fbb145746637e:macos/scripts/SignEngine.swift:generic-api-key:22
+cc0c6a49ded51cab16622ce1a170e87dff36f4cb:.gitleaksignore:generic-api-key:1
