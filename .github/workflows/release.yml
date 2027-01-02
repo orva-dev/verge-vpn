@@ -140,3 +140,16 @@ jobs:
             exit 0
           fi
           gh release create "$TAG" "$file" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Verge ${TAG#v} for macOS" --notes-file notes.md
+
+  check-downloads:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify public DMGs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_releases.py

@@ -1,77 +1,44 @@
-# Self-Hosting Verge on Your Own VPS (3-Minute Guide)
+# Host your own Verge server
 
-[Русская версия (`SELF_HOSTING.ru.md`)](SELF_HOSTING.ru.md)
+[Русский](SELF_HOSTING.ru.md) · [Download DMG](https://github.com/orva-dev/verge-vpn/releases/download/v2.1.2/Verge-2.1.2-macOS-arm64.dmg) · [Checksums](../CHANGELOG.md)
 
-Verge follows a **your server, your keys, zero middlemen** model. You can deploy your own TLS 1.3-camouflaged Verge server and connect from macOS in 3 minutes without Xcode or compiling the client locally.
+## Before you install
 
----
+Use a dedicated Ubuntu 22.04 or 24.04 server with a public IPv4 address, Git and sudo. Allow inbound TCP 443. Check for a listener first. If another service owns the port, stop here and choose another host.
 
-## Prerequisites
+```sh
+sudo ss -ltnp 'sport = :443'
+```
 
-1. **Any Ubuntu 22.04 or 24.04 LTS VPS** (1 vCPU, 512 MB RAM is plenty — typically \$3–5/mo).
-2. **TCP port `443` open** in your VPS firewall.
-3. **Pre-built macOS app** from [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases) (`Verge-2.1.2-macOS-arm64.dmg`).
+The script installs a binary and systemd unit, changes host TCP settings and restarts Kestrel. For an existing installation, back up `/etc/kestrel` securely first.
 
----
+## Install
 
-## Step 1. Deploy on Your VPS (1 Command)
+These commands use the current main branch. The installer in the v2.1.2 source archive prints keys to the terminal. Keep its output out of logs.
 
-SSH into your server (`ssh root@YOUR_SERVER_IP`) and run:
-
-```bash
-git clone --branch v2.1.2 https://github.com/orva-dev/verge-vpn.git
+```sh
+git clone https://github.com/orva-dev/verge-vpn.git
 cd verge-vpn
-sudo ./server/deploy.sh
+less server/deploy.sh
+sudo bash server/deploy.sh
+sudo systemctl is-active kestrel-proxy
 ```
 
-`deploy.sh` automatically:
-- Builds `kestrel-proxy` in pure C99 (`-O3 -flto`, installing `build-essential` if missing).
-- Generates a fresh X25519 keypair + 256-bit `PSK` in `/etc/kestrel/server.env` (`chmod 600`).
-- Installs domain lists (`adblock.list`, `us_isp.list`, `nl_tiktok.list`) in `/etc/kestrel/`.
-- Enables TCP BBR congestion control and starts the hardened `kestrel-proxy.service`.
-- Prints a ready-to-paste **`verge://...` 1-click access link** (also saved to `/etc/kestrel/client-link.txt`).
+Expect `active`. On first install the script saves a profile with mode `600`. Read it in a private terminal with session recording off.
 
-Copy the `verge://...` link from your terminal.
-
----
-
-## Step 2. Connect from macOS (No Xcode Required)
-
-1. Download **`Verge-2.1.2-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/orva-dev/verge-vpn/releases).
-2. Open the `.dmg` and drag **Verge** into **Applications**.
-3. First launch (unsigned open-source build):
-   ```bash
-   xattr -cr /Applications/Verge.app
-   ```
-   *(or Right-Click `Verge.app` -> Open).*
-4. On the welcome screen, paste your **`verge://...`** link and click **Activate Key**.
-5. Click **Connect**. Your config is stored locally at `~/Library/Application Support/Verge/live_config.json` (`chmod 600`).
-
-> To switch servers later, go to **Settings -> Change Key** and paste a different `verge://...` link.
-
----
-
-## Step 3 (Recommended). Add a Real HTTPS Decoy Website on Port `8443`
-
-To make your VPS indistinguishable from a normal web server under active DPI probing, run Nginx with a valid TLS certificate on `127.0.0.1:8443`:
-
-```bash
-sudo apt install -y nginx certbot
+```sh
+sudo cat /etc/kestrel/client-link.txt
 ```
 
-1. Issue a Let's Encrypt certificate for your domain (`certbot certonly --standalone -d example.com`).
-2. Copy [`server/nginx-stream-sni.conf.example`](../server/nginx-stream-sni.conf.example) to `/etc/nginx/sites-available/verge-decoy`, set your domain & certificate paths, enable it, and reload Nginx.
-3. Unauthenticated HTTPS requests to port 443 are forwarded byte-for-byte to Nginx; authenticated Verge clients establish an encrypted tunnel on the same port.
+## Connect a Mac
 
----
+Compare SHA-256 with the [release table](../CHANGELOG.md). Drag Verge to Applications. This build lacks Apple notarization. If macOS blocks launch, verify the source and checksum first.
 
-## Step 4 (Optional). Chain a Residential SOCKS5 Proxy for AI Services
+Paste the link into Verge, activate the profile and connect. If this fails, run `nc -vz SERVER_IP 443` on the Mac with your server address. This checks TCP reachability only. Open a site configured to use the tunnel to test traffic.
 
-To route AI platforms (Claude, ChatGPT, Gemini, Antigravity) through a clean residential ISP IP:
-- **In the Verge macOS/iOS app:** open **Features -> Custom Proxy over VPN -> Configure**, paste `socks5://user:pass@ip:port`, select **AI & sensitive only**, and test.
-- **Or on the server:** edit `/etc/kestrel/routes.conf` (see [`server/routes.conf.example`](../server/routes.conf.example)) and run `sudo systemctl restart kestrel-proxy`.
+## Optional settings
 
----
+The server supports [SOCKS5 routing rules](../server/routes.conf.example) and a local HTTPS service at 127.0.0.1:8443. Test the basic connection before enabling either.
 
 ## `verge://` Link Format
 

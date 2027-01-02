@@ -1,6 +1,7 @@
 #!/bin/bash
 # Safe idempotent deployment script for Verge Kestrel v6 server on Ubuntu 22.04/24.04 VPS.
 # Run as root from the cloned repository root: sudo ./server/deploy.sh
+set +x
 set -euo pipefail
 
 if [ "${EUID:-$(id -u)}" -ne 0 ]; then
@@ -76,20 +77,8 @@ ${VERGE_URI}
 EOF
     chmod 600 "$ETC_DIR/client-link.txt"
 
-    echo ""
-    echo "====================================================================="
-    echo " 1-CLICK ACCESS LINK (paste straight into Verge.app onboarding!):"
-    echo "====================================================================="
-    echo "${VERGE_URI}"
-    echo ""
-    echo "Saved locally on server (chmod 600): $ETC_DIR/client-link.txt"
-    echo "Raw keys (for secrets/verge_live_keys.env):"
-    echo "  PSK=${PSK}"
-    echo "  SRV_PUB=${SRV_PUB}"
-    echo "  CLI_PRIV=${CLI_PRIV}"
-    echo "  SERVER_IP=${PUB_IP}"
-    echo "====================================================================="
-    echo ""
+    echo "Access profile saved in $ETC_DIR/client-link.txt (mode 600)."
+    echo "Read it privately on the server. Do not paste it into logs or support requests."
 else
     echo "    Preserving existing $ENV_FILE (chmod 600)."
     chmod 600 "$ENV_FILE"
@@ -110,4 +99,4 @@ install -m 0644 "$SERVER_DIR/kestrel-proxy.service.example" "$UNIT_PATH"
 systemctl daemon-reload
 systemctl enable kestrel-proxy.service
 systemctl restart kestrel-proxy.service
-systemctl --no-pager --lines=12 status kestrel-proxy.service
+systemctl is-active kestrel-proxy.service

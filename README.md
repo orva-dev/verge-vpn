@@ -1,25 +1,22 @@
 ![Verge](assets/Cover-en.jpg)
 
-English · [Русский](README.ru.md) · [Download](https://github.com/orva-dev/verge-vpn/releases/latest)
-
 [![CI](https://github.com/orva-dev/verge-vpn/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/orva-dev/verge-vpn/actions/workflows/ci.yml) · [Apache 2.0](LICENSE) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md)
 
 # Verge
 
-Verge connects a Mac or iPhone to a self-hosted server. The C99 core and native Swift clients live in this repository. You can test the complete TCP path, including recovery from a dropped connection, on one machine.
+A self-hosted VPN with native Swift clients and a C99 networking core. On macOS, route traffic through a system proxy or a TUN interface.
 
-> Experimental software. Verge uses a custom protocol and cryptographic implementation. We make no claim of independent audit or guaranteed anonymity. Treat every `verge://` link as a credential.
+[**Download Verge 2.1.2 for Mac**](https://github.com/orva-dev/verge-vpn/releases/download/v2.1.2/Verge-2.1.2-macOS-arm64.dmg) · [Verify SHA-256](CHANGELOG.md) · [Русский](README.ru.md)
 
-## Get started
+macOS 14+ · Apple Silicon · 8 MB · Ad-hoc signed, without Apple notarization
 
-| Goal | Start here |
-| --- | --- |
-| Connect an Apple Silicon Mac | [Download the DMG](https://github.com/orva-dev/verge-vpn/releases/latest), open Verge and import a profile |
-| Run your own server | [Ubuntu setup](docs/SELF_HOSTING.md). Check that TCP 443 is free before running the deployment script |
-| Build for iPhone | [Sign the app and packet tunnel extension](docs/IOS_SIGNING.md) |
-| Test the core | Run the commands below on Linux or macOS |
+## First connection
 
-Use matching release versions for deployment. When developing, build both endpoints from the same revision.
+1. Drag Verge from the DMG to Applications.
+2. Paste your `verge://` link and activate the profile. Need a link? [Set up your Ubuntu server](docs/SELF_HOSTING.md).
+3. Connect. Leave the optional SOCKS5 upstream off for this first check.
+
+> Experimental protocol with a custom cryptographic implementation. Your link contains a private key. Keep it out of bug reports. [Security model](docs/SECURITY.md)
 
 ## Test without a VPS
 
@@ -34,11 +31,18 @@ make -C core test-transport
 
 The test starts two local Kestrel processes with temporary keys, checks echoed data across 12 concurrent requests, drops the connections and times recovery. [Read the test output](docs/VERIFICATION.md)
 
-## How a request travels
+## Request path
 
-1. The client sends a request to the local Kestrel proxy. In TUN mode the HEV bridge forwards packets to that proxy.
-2. For a tunneled route, Kestrel takes a warm TCP connection from the pool or opens a new one. Each stream uses a separate tunnel.
-3. The server connects to the destination directly or through a configured SOCKS5 upstream. Client split routing can send selected traffic outside the tunnel.
+```mermaid
+flowchart LR
+  A["App"] -->|TUN / proxy| B["Kestrel"]
+  B -->|SABLE / TCP| C["Your server"]
+  C --> D["Destination"]
+  C --> E["SOCKS5"] --> D
+  B -. Split route .-> D
+```
+
+The dotted path shows traffic that split routing sends outside the VPN. The server can use an optional SOCKS5 upstream.
 
 ## Project map
 
@@ -49,3 +53,5 @@ The test starts two local Kestrel processes with temporary keys, checks echoed d
 | Optional services | [Bot and Mini App](README_BOT.md) · [Node provisioning](infra/DEPLOY_MONETIZATION.md) |
 
 [Contribute](CONTRIBUTING.md) · [Report a vulnerability privately](SECURITY.md) · [Browse tests](core/tests)
+
+[Build for iPhone](docs/IOS_SIGNING.md) · [Release checks](.github/workflows/release-integrity.yml)
