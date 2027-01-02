@@ -44,7 +44,7 @@ jobs:
     env:
       TAG: ${{ needs.verify.outputs.tag }}
     name: Build macOS DMG (arm64)
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -143,5 +143,9 @@ jobs:
           printf 'macOS 14+ · Apple Silicon\n\nImport your own Verge profile on first launch. No server credentials are included.\n\nSHA-256: `%s`\n' "$digest" > notes.md
           if [[ "$TAG" == v2.1.2 ]]; then
             printf '\nImproves recovery when connections stall and fixes explicit proxy precedence for split routes.\n' >> notes.md
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists, leaving its original files in place."
+            exit 0
           fi
           gh release create "$TAG" "$file" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Verge ${TAG#v} for macOS" --notes-file notes.md
